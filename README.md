@@ -49,7 +49,17 @@ npx --yes tla specs/handover.tla.ts   # TLA-ts formal model over real cutoff & v
 
 ## API Usage (`POST /handover`)
 
-### Generate a handover from the bundled sample data (30 May 2026)
+### Generate a handover from the sample data (works from any directory)
+
+```bash
+curl -sS https://vouch-test-production-f6864894.up.railway.app/api/sample \
+  | node -e 'const s = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(JSON.stringify({ hotel: s.hotel, events: s.events, proseText: s.proseText, morningDate: "2026-05-30" }));' \
+  | curl -sS -X POST https://vouch-test-production-f6864894.up.railway.app/handover \
+      -H "Content-Type: application/json" \
+      --data-binary @- | jq .
+```
+
+Or using local files from inside this repository:
 
 ```bash
 curl -sS -X POST https://vouch-test-production-f6864894.up.railway.app/handover \
