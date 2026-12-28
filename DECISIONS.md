@@ -1,6 +1,6 @@
 # Engineering Decisions — Night-Shift Handover Service
 
-**Session window:** 2026-12-28 13:00–15:42 (+07:00) (~2h 40m end-to-end including live 20-variant + 10-concurrent burst verification and Railway deployment).
+**Session window:** 2026-12-28 13:00–16:15 (+07:00) (core build within ~2 hours, followed by live 20-variant + 10-concurrent burst verification, UI refinement, and Railway deployment).
 
 ---
 
