@@ -7,10 +7,18 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 
 import type { Hotel } from "../types";
-import { ConfigurationError, GenerationError } from "./errors";
+import {
+  ConfigurationError,
+  GenerationError,
+  requestAborted,
+  type HandoverServiceError,
+} from "./errors";
 import type { RawSynthesizedHandover } from "./grounding-verifier";
 import type { ProseChunk } from "./prose-chunker";
 import type { WindowedEvent } from "./time-window";
+
+const EFFORTS = ["low", "medium", "high"] as const;
+export type SynthesisEffort = (typeof EFFORTS)[number];
 
 export interface SynthesizerInput {
   hotel: Hotel;
@@ -24,6 +32,8 @@ export interface SynthesizerInput {
   excludedFutureProseChunks: number;
   /** Why the previous draft was rejected; set only on a repair attempt. */
   repairFeedback?: string;
+  /** Cancels the model call when the client disconnects. */
+  signal?: AbortSignal;
 }
 
 export interface SynthesizerResult {
@@ -33,20 +43,25 @@ export interface SynthesizerResult {
 }
 
 export interface HandoverSynthesizer {
+  /** For logs only. */
+  readonly effort?: SynthesisEffort;
   synthesize(input: SynthesizerInput): Promise<SynthesizerResult>;
 }
 
 export interface AnthropicHandoverSynthesizerOptions {
   apiKey?: string;
   model?: string;
+  effort?: SynthesisEffort;
 }
 
 export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-6";
+export const DEFAULT_ANTHROPIC_EFFORT: SynthesisEffort = "low";
 
 /** Includes the model's thinking, not just the handover. */
 const MAX_TOKENS = 16_000;
 const REQUEST_TIMEOUT_MS = 90_000;
-const MAX_RETRIES = 1;
+/** The SDK backs off between attempts on 429s, 5xx and connection errors. */
+const MAX_RETRIES = 2;
 const TOOL_NAME = "emit_handover";
 
 // ---------------------------------------------------------------------------
@@ -243,12 +258,14 @@ function buildUserMessage(input: SynthesizerInput): string {
 
 export class AnthropicHandoverSynthesizer implements HandoverSynthesizer {
   readonly model: string;
+  readonly effort: SynthesisEffort;
   readonly #apiKey: string;
 
   constructor(options: AnthropicHandoverSynthesizerOptions = {}) {
     this.#apiKey = (options.apiKey ?? process.env.ANTHROPIC_API_KEY ?? "").trim();
     this.model =
       options.model?.trim() || process.env.ANTHROPIC_MODEL?.trim() || DEFAULT_ANTHROPIC_MODEL;
+    this.effort = options.effort ?? readEffortEnv();
   }
 
   async synthesize(input: SynthesizerInput): Promise<SynthesizerResult> {
@@ -266,20 +283,23 @@ export class AnthropicHandoverSynthesizer implements HandoverSynthesizer {
 
     let message: Anthropic.Message;
     try {
-      message = await client.messages.create({
-        model: this.model,
-        max_tokens: MAX_TOKENS,
-        system: SYSTEM_PROMPT,
-        // Current models return a 400 for `temperature` and for a forced `tool_choice`. The
-        // strict schema and the prompt do that work; a missing call is rejected below.
-        tools: [EMIT_HANDOVER_TOOL],
-        tool_choice: { type: "auto", disable_parallel_tool_use: true },
-        // Thinking shares MAX_TOKENS; medium effort balances multi-night reconciliation and latency.
-        output_config: { effort: "medium" },
-        messages: [{ role: "user", content: buildUserMessage(input) }],
-      });
+      message = await client.messages.create(
+        {
+          model: this.model,
+          max_tokens: MAX_TOKENS,
+          system: SYSTEM_PROMPT,
+          // Current models return a 400 for `temperature` and for a forced `tool_choice`. The
+          // strict schema and the prompt do that work; a missing call is rejected below.
+          tools: [EMIT_HANDOVER_TOOL],
+          tool_choice: { type: "auto", disable_parallel_tool_use: true },
+          // Thinking shares MAX_TOKENS; higher effort reconciles nights better but is slower.
+          output_config: { effort: this.effort },
+          messages: [{ role: "user", content: buildUserMessage(input) }],
+        },
+        { signal: input.signal },
+      );
     } catch (error) {
-      throw toGenerationError(error);
+      throw toGenerationError(error, input.signal);
     }
 
     return {
@@ -291,6 +311,11 @@ export class AnthropicHandoverSynthesizer implements HandoverSynthesizer {
       },
     };
   }
+}
+
+function readEffortEnv(): SynthesisEffort {
+  const value = process.env.ANTHROPIC_EFFORT?.trim().toLowerCase();
+  return EFFORTS.find((effort) => effort === value) ?? DEFAULT_ANTHROPIC_EFFORT;
 }
 
 function parseHandover(message: Anthropic.Message): RawSynthesizedHandover {
@@ -328,7 +353,10 @@ function invalidOutput(message: string, details: string[], cause?: unknown): Gen
 }
 
 /** Client-facing messages are fixed text; the provider's own error is kept as `cause` for logs. */
-export function toGenerationError(cause: unknown): GenerationError {
+export function toGenerationError(cause: unknown, signal?: AbortSignal): HandoverServiceError {
+  if (signal?.aborted || cause instanceof Anthropic.APIUserAbortError) {
+    return requestAborted(cause);
+  }
   const fail = (message: string, status: number, retryable: boolean) =>
     new GenerationError(message, { code: "LLM_REQUEST_FAILED", status, retryable, cause });
 

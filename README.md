@@ -38,7 +38,7 @@ bun --env-file=.env run start   # http://localhost:3000
 
 ```bash
 bun run typecheck                     # react-router typegen && tsc
-bun run test                          # 175 Vitest unit + fast-check property + 20 adversarial variants
+bun run test                          # 188 Vitest unit + fast-check property + 20 adversarial + concurrency gate tests
 bun run build                         # client + SSR production bundle
 npx --yes tla specs/handover.tla.ts   # TLA-ts formal model over real cutoff & verifier code
 ```
@@ -87,7 +87,7 @@ docker build -t vouch-handover .
 docker run --env-file .env -p 3000:3000 vouch-handover
 ```
 
-> **Hosting note:** Full weekly handovers take ~30–40s on `claude-sonnet-5-6` (up to ~60s if a grounding repair retry triggers). Deploy on a container host with >=90s HTTP timeouts (e.g., Railway, Render, Fly.io) rather than a 10–30s serverless tier.
+> **Hosting note:** Full weekly handovers take ~24–32s on `claude-sonnet-5-6` (`ANTHROPIC_EFFORT=low`), and live LLM calls are bounded by an in-process FIFO concurrency gate (`MAX_CONCURRENT_LLM_CALLS=5`). Deploy on a container host with >=120s HTTP timeouts (e.g., Railway, Render, Fly.io) rather than a 10–30s serverless tier.
 
 ## Key Docs
 

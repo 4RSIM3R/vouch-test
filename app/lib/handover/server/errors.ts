@@ -13,6 +13,8 @@ export type HandoverErrorCode =
   | "INVALID_STATE_TRANSITION"
   | "UNSUPPORTED_FACT_IN_ITEM"
   | "SUSPECTED_PROMPT_INJECTION_SUPPRESSION"
+  | "OVERLOADED"
+  | "REQUEST_ABORTED"
   | "INTERNAL_ERROR"
   // Keeps autocomplete for the known codes while allowing routes to add their own.
   | (string & {});
@@ -98,6 +100,16 @@ export class GroundingVerificationError extends HandoverServiceError {
       ...options,
     });
   }
+}
+
+/** The client went away. 499 is nginx's "client closed request"; it is seen only in logs. */
+export function requestAborted(cause?: unknown): HandoverServiceError {
+  return new HandoverServiceError("The request was cancelled.", {
+    status: 499,
+    code: "REQUEST_ABORTED",
+    retryable: false,
+    cause,
+  });
 }
 
 /** Maps anything thrown to a status and body. Unexpected errors do not leak their message. */

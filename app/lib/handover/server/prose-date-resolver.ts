@@ -20,6 +20,8 @@ export interface ProseDateResolutionInput {
   morningDate: string;
   /** The undated chunks, in document order. */
   chunks: ProseChunk[];
+  /** Cancels the model call when the client disconnects. */
+  signal?: AbortSignal;
 }
 
 export interface ProseDateResolutionResult {
@@ -41,7 +43,7 @@ export interface AnthropicProseDateResolverOptions {
 /** Includes the model's thinking, not just the dates. */
 const MAX_TOKENS = 4096;
 const REQUEST_TIMEOUT_MS = 45_000;
-const MAX_RETRIES = 1;
+const MAX_RETRIES = 2;
 const TOOL_NAME = "report_prose_dates";
 
 const ProseDatesSchema = z.strictObject({
@@ -136,18 +138,21 @@ export class AnthropicProseDateResolver implements ProseDateResolver {
 
     let message: Anthropic.Message;
     try {
-      message = await client.messages.create({
-        model: this.model,
-        max_tokens: MAX_TOKENS,
-        system: SYSTEM_PROMPT,
-        // No `temperature` or forced `tool_choice`: the API rejects both, as in `synthesizer.ts`.
-        tools: [REPORT_PROSE_DATES_TOOL],
-        tool_choice: { type: "auto", disable_parallel_tool_use: true },
-        output_config: { effort: "low" },
-        messages: [{ role: "user", content: buildUserMessage(input) }],
-      });
+      message = await client.messages.create(
+        {
+          model: this.model,
+          max_tokens: MAX_TOKENS,
+          system: SYSTEM_PROMPT,
+          // No `temperature` or forced `tool_choice`: the API rejects both, as in `synthesizer.ts`.
+          tools: [REPORT_PROSE_DATES_TOOL],
+          tool_choice: { type: "auto", disable_parallel_tool_use: true },
+          output_config: { effort: "low" },
+          messages: [{ role: "user", content: buildUserMessage(input) }],
+        },
+        { signal: input.signal },
+      );
     } catch (error) {
-      throw toGenerationError(error);
+      throw toGenerationError(error, input.signal);
     }
 
     return {

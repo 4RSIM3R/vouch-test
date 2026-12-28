@@ -25,7 +25,8 @@ statement is worse than a visible failure.
 | `app/lib/handover/server/prose-date-resolver.ts` | Dates prose the chunker could not, via a small model call made only when needed; the cutoff is then applied in code |
 | `app/lib/handover/server/synthesizer.ts` | Model prompt, call and output parsing |
 | `app/lib/handover/server/grounding-verifier.ts` | Deterministic gate between model output and response |
-| `app/lib/handover/server/service.ts` | Orchestrates the pipeline |
+| `app/lib/handover/server/service.ts` | Orchestrates the pipeline, FIFO gate, and 1-shot repair retry |
+| `app/lib/handover/server/concurrency-gate.ts` | AbortSignal-aware in-process FIFO semaphore for live LLM calls |
 | `app/lib/handover/server/errors.ts` | Typed failures and their statuses |
 | `app/lib/handover/server/logger.ts` | Structured logs with secret redaction |
 | `app/components/handover/*` | Briefing view, table, evidence sheet |
@@ -74,7 +75,7 @@ Do not weaken these to make a test or a demo pass.
 ### 4. Failures look like failures
 
 - `4xx`: malformed JSON, invalid dates, timestamps or field types.
-- `503`: missing configuration. `502`: model or grounding failure. `500`: anything unexpected.
+- `503`: missing configuration (`MISSING_API_KEY`, non-retryable), upstream rate limit, or queue overload (`OVERLOADED`, with `Retry-After: 5`). `502`: model or grounding failure. `499`: client aborted (`REQUEST_ABORTED`, logged as `warn`). `500`: anything unexpected.
 - Never turn an error into a `200` with empty `items`. Throw the typed errors in `errors.ts`.
 - An empty feed is a valid `200`, but must carry a warning. It never means "all clear".
 

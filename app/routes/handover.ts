@@ -6,6 +6,9 @@ import type { HandoverErrorResponse } from "~/lib/handover/types";
 
 import type { Route } from "./+types/handover";
 
+/** Sent when the service is overloaded or the model is rate limited. */
+const RETRY_AFTER_SECONDS = "5";
+
 /** Unvalidated input: only short strings are worth logging. */
 function loggable(value: unknown): string | undefined {
   return typeof value === "string" ? value.slice(0, 100) : undefined;
@@ -94,7 +97,10 @@ export async function action({ request }: Route.ActionArgs) {
 
   try {
     // The service logs successful runs itself.
-    const handover = await generateHandover(validation.data, { requestId });
+    const handover = await generateHandover(validation.data, {
+      requestId,
+      signal: request.signal,
+    });
     return Response.json(handover, { headers: { "X-Request-Id": requestId } });
   } catch (error) {
     const { hotel, morningDate } = validation.data;
@@ -124,15 +130,30 @@ export async function action({ request }: Route.ActionArgs) {
     }
 
     const failure = toErrorResponse(error);
-    logger.error("handover_failed", {
-      reason,
-      status: failure.status,
-      code: failure.body.code,
-      details: failure.body.details,
-      retryable: error instanceof HandoverServiceError ? error.retryable : false,
-      durationMs: elapsed(),
-      error,
-    });
-    return errorResponse(requestId, failure.status, failure.body);
+    const retryable = error instanceof HandoverServiceError && error.retryable;
+    if (failure.status === 499) {
+      logger.warn("handover_aborted", {
+        reason,
+        status: failure.status,
+        code: failure.body.code,
+        durationMs: elapsed(),
+      });
+    } else {
+      logger.error("handover_failed", {
+        reason,
+        status: failure.status,
+        code: failure.body.code,
+        details: failure.body.details,
+        retryable,
+        durationMs: elapsed(),
+        error,
+      });
+    }
+    return errorResponse(
+      requestId,
+      failure.status,
+      failure.body,
+      failure.status === 503 && retryable ? { "Retry-After": RETRY_AFTER_SECONDS } : undefined,
+    );
   }
 }
