@@ -1,22 +1,29 @@
-FROM node:24-alpine AS development-dependencies-env
-COPY . /app
-WORKDIR /app
-RUN npm ci
+# Both stages are Alpine (musl), so node_modules can be copied from one to the other.
 
-FROM node:24-alpine AS production-dependencies-env
-COPY ./package.json package-lock.json /app/
+FROM oven/bun:1-alpine AS deps
 WORKDIR /app
-RUN npm ci --omit=dev
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production
 
-FROM node:24-alpine AS build-env
-COPY . /app/
-COPY --from=development-dependencies-env /app/node_modules /app/node_modules
+FROM oven/bun:1-alpine AS builder
 WORKDIR /app
-RUN npm run build
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+# Explicit paths, not `COPY . .`: a local .env must never end up in an image layer.
+COPY tsconfig.json vite.config.ts react-router.config.ts ./
+COPY app ./app
+COPY public ./public
+RUN bun run build
 
-FROM node:24-alpine
-COPY ./package.json package-lock.json /app/
-COPY --from=production-dependencies-env /app/node_modules /app/node_modules
-COPY --from=build-env /app/build /app/build
+FROM node:22-alpine
 WORKDIR /app
-CMD ["npm", "run", "start"]
+ENV NODE_ENV=production
+ENV PORT=3000
+COPY ./package.json ./
+COPY --from=deps /app/node_modules /app/node_modules
+COPY --from=builder /app/build /app/build
+# GET /api/sample reads these at runtime, relative to the working directory.
+COPY ./data /app/data
+USER node
+EXPOSE 3000
+CMD ["./node_modules/.bin/react-router-serve", "./build/server/index.js"]
