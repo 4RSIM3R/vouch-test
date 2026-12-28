@@ -8,26 +8,26 @@
   color-scheme: light;
   --radius: 0.5rem;
 
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  --background: #fafafa;
+  --foreground: #09090b;
   --card: #ffffff;
-  --card-foreground: #0f172a;
+  --card-foreground: #09090b;
   --popover: #ffffff;
-  --popover-foreground: #0f172a;
-  --primary: #1e40af;
-  --primary-foreground: #ffffff;
-  --secondary: #e2e8f0;
-  --secondary-foreground: #0f172a;
-  --muted: #f1f5f9;
-  --muted-foreground: #475569;
-  --accent: #e2e8f0;
-  --accent-foreground: #0f172a;
-  --border: #cbd5e1;
-  --input: #7c8ba1;
-  --ring: #2563eb;
+  --popover-foreground: #09090b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --border: #e4e4e7;
+  --input: #d4d4d8;
+  --ring: #71717a;
 
   /* Operational status: solid colour + text on it, and a tinted surface for rows/alerts. */
-  --destructive: #b91c1c;
+  --destructive: #dc2626;
   --destructive-foreground: #ffffff;
   --destructive-surface: #fef2f2;
   --warning: #b45309;
@@ -44,35 +44,35 @@
 .dark {
   color-scheme: dark;
 
-  --background: #0b1220;
-  --foreground: #f1f5f9;
-  --card: #111a2b;
-  --card-foreground: #f1f5f9;
-  --popover: #111a2b;
-  --popover-foreground: #f1f5f9;
-  --primary: #93c5fd;
-  --primary-foreground: #0f172a;
-  --secondary: #1e293b;
-  --secondary-foreground: #f1f5f9;
-  --muted: #1e293b;
-  --muted-foreground: #a8b5c7;
-  --accent: #1e293b;
-  --accent-foreground: #f1f5f9;
-  --border: #334155;
-  --input: #64748b;
-  --ring: #60a5fa;
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #111113;
+  --card-foreground: #fafafa;
+  --popover: #18181b;
+  --popover-foreground: #fafafa;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --secondary: #27272a;
+  --secondary-foreground: #fafafa;
+  --muted: #27272a;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272a;
+  --accent-foreground: #fafafa;
+  --border: #27272a;
+  --input: #3f3f46;
+  --ring: #a1a1aa;
 
   --destructive: #f87171;
-  --destructive-foreground: #0f172a;
+  --destructive-foreground: #18181b;
   --destructive-surface: #2f1418;
   --warning: #fbbf24;
-  --warning-foreground: #0f172a;
+  --warning-foreground: #18181b;
   --warning-surface: #2c200c;
   --success: #4ade80;
-  --success-foreground: #0f172a;
+  --success-foreground: #18181b;
   --success-surface: #0c2618;
   --info: #38bdf8;
-  --info-foreground: #0f172a;
+  --info-foreground: #18181b;
   --info-surface: #0b2436;
 }
 

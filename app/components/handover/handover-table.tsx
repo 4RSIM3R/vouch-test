@@ -13,12 +13,10 @@ import {
   ChevronsUpDownIcon,
   FlagIcon,
   SearchIcon,
-  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import { createContext, useContext, useMemo, useState } from "react";
 
-import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import {
@@ -43,6 +41,12 @@ import type {
   HandoverState,
 } from "~/lib/handover/types";
 import { cn } from "~/lib/utils";
+import {
+  FlagList,
+  PriorityBadge,
+  SourceRefButton,
+  StateBadge,
+} from "./status-badges";
 
 export interface HandoverTableProps {
   items: HandoverItem[];
@@ -50,51 +54,43 @@ export interface HandoverTableProps {
   onInspectSource: (refId: string, item: HandoverItem) => void;
 }
 
-interface BadgeMeta {
+interface StatusMeta {
   label: string;
   /** Operational sort order: lowest needs attention first. */
   rank: number;
-  className: string;
 }
 
-const PRIORITY_META: Record<HandoverPriority, BadgeMeta> = {
+const PRIORITY_META: Record<HandoverPriority, StatusMeta> = {
   act: {
     label: "Act First",
     rank: 0,
-    className: "bg-destructive text-destructive-foreground",
   },
   pending: {
     label: "Pending",
     rank: 1,
-    className: "border-warning/40 bg-warning-surface text-warning",
   },
   fyi: {
     label: "FYI",
     rank: 2,
-    className: "border-border bg-muted text-muted-foreground",
   },
 };
 
-const STATE_META: Record<HandoverState, BadgeMeta> = {
+const STATE_META: Record<HandoverState, StatusMeta> = {
   still_open: {
     label: "Still open",
     rank: 0,
-    className: "border-destructive/40 bg-destructive-surface text-destructive",
   },
   new_tonight: {
     label: "New tonight",
     rank: 1,
-    className: "border-info/40 bg-info-surface text-info",
   },
   newly_resolved: {
     label: "Newly resolved",
     rank: 2,
-    className: "border-success/40 bg-success-surface text-success",
   },
   resolved_earlier: {
     label: "Resolved earlier",
     rank: 3,
-    className: "border-border bg-muted text-muted-foreground",
   },
 };
 
@@ -116,23 +112,16 @@ function SourceRefs({ item }: { item: HandoverItem }) {
   }
   return (
     <div className="flex flex-wrap gap-1">
-      {[...new Set(item.refs)].map((refId) => {
-        const found = Object.hasOwn(context.sources, refId);
-        return (
-          <Button
-            key={refId}
-            type="button"
-            variant="outline"
-            size="xs"
-            className={cn("font-mono", !found && "border-dashed text-muted-foreground")}
-            title={found ? "Inspect source" : "Source text was not returned"}
-            aria-label={`Inspect source ${refId}`}
-            onClick={() => context.onInspectSource(refId, item)}
-          >
-            {refId}
-          </Button>
-        );
-      })}
+      {[...new Set(item.refs)].map((refId) => (
+        <SourceRefButton
+          key={refId}
+          refId={refId}
+          source={
+            Object.hasOwn(context.sources, refId) ? context.sources[refId] : undefined
+          }
+          onClick={() => context.onInspectSource(refId, item)}
+        />
+      ))}
     </div>
   );
 }
@@ -150,19 +139,13 @@ const columns = columnHelper.columns([
     id: "priority",
     header: "Priority",
     sortFn: "basic",
-    cell: ({ row }) => {
-      const meta = PRIORITY_META[row.original.priority];
-      return <Badge className={meta.className}>{meta.label}</Badge>;
-    },
+    cell: ({ row }) => <PriorityBadge priority={row.original.priority} />,
   }),
   columnHelper.accessor((item) => STATE_META[item.state].rank, {
     id: "state",
     header: "State",
     sortFn: "basic",
-    cell: ({ row }) => {
-      const meta = STATE_META[row.original.state];
-      return <Badge className={meta.className}>{meta.label}</Badge>;
-    },
+    cell: ({ row }) => <StateBadge state={row.original.state} />,
   }),
   columnHelper.accessor((item) => item.room || undefined, {
     id: "room",
@@ -171,9 +154,7 @@ const columns = columnHelper.columns([
     sortUndefined: "last",
     cell: ({ row }) =>
       row.original.room ? (
-        <Badge variant="outline" className="rounded-sm font-mono">
-          {row.original.room}
-        </Badge>
+        <span className="font-mono text-xs text-foreground">{row.original.room}</span>
       ) : (
         <span className="text-muted-foreground">—</span>
       ),
@@ -184,22 +165,10 @@ const columns = columnHelper.columns([
     cell: ({ row }) => {
       const { text, flags } = row.original;
       return (
-        <div className="space-y-1.5">
+        <>
           <p className="leading-relaxed break-words whitespace-pre-line">{text}</p>
-          {flags?.length ? (
-            <ul className="flex flex-wrap gap-1" aria-label="Flags">
-              {flags.map((flag, index) => (
-                <li
-                  key={index}
-                  className="inline-flex items-start gap-1 rounded-sm border border-warning/40 bg-warning-surface px-1.5 py-0.5 text-xs text-warning"
-                >
-                  <TriangleAlertIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
-                  <span className="min-w-0 break-words">{flag}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
+          <FlagList flags={flags} />
+        </>
       );
     },
   }),
@@ -214,6 +183,9 @@ const COLUMN_CLASS: Record<string, string> = {
   item: "min-w-80 whitespace-normal",
   sources: "min-w-36 whitespace-normal",
 };
+
+const HEAD_CLASS =
+  "h-9 px-4 text-[11px] font-medium tracking-wider text-muted-foreground uppercase";
 
 const INITIAL_STATE = { sorting: [{ id: "priority", desc: false }] };
 
@@ -284,7 +256,7 @@ export function HandoverTable({ items, sources, onInspectSource }: HandoverTable
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Search text, room, flag or ref"
               aria-label="Search handover items"
-              className="pl-8"
+              className="bg-card pl-8"
             />
           </div>
 
@@ -292,7 +264,7 @@ export function HandoverTable({ items, sources, onInspectSource }: HandoverTable
             value={priority}
             onValueChange={(value) => setPriority(value as HandoverPriority | "all")}
           >
-            <SelectTrigger aria-label="Filter by priority">
+            <SelectTrigger className="bg-card" aria-label="Filter by priority">
               <SelectValue />
             </SelectTrigger>
             <SelectContent position="popper" align="start">
@@ -309,7 +281,7 @@ export function HandoverTable({ items, sources, onInspectSource }: HandoverTable
             value={state}
             onValueChange={(value) => setState(value as HandoverState | "all")}
           >
-            <SelectTrigger aria-label="Filter by state">
+            <SelectTrigger className="bg-card" aria-label="Filter by state">
               <SelectValue />
             </SelectTrigger>
             <SelectContent position="popper" align="start">
@@ -324,7 +296,8 @@ export function HandoverTable({ items, sources, onInspectSource }: HandoverTable
 
           <Button
             type="button"
-            variant={flaggedOnly ? "default" : "outline"}
+            variant="outline"
+            className={cn(flaggedOnly ? "border-foreground/30 bg-muted" : "bg-card")}
             aria-pressed={flaggedOnly}
             onClick={() => setFlaggedOnly((current) => !current)}
           >
@@ -340,7 +313,7 @@ export function HandoverTable({ items, sources, onInspectSource }: HandoverTable
           )}
 
           <p
-            className="text-sm text-muted-foreground tabular-nums sm:ml-auto"
+            className="text-xs text-muted-foreground tabular-nums sm:ml-auto"
             aria-live="polite"
           >
             Showing {data.length} of {items.length} items
@@ -349,14 +322,14 @@ export function HandoverTable({ items, sources, onInspectSource }: HandoverTable
 
         <div className="overflow-hidden rounded-lg border bg-card">
           <Table>
-            <TableHeader className="bg-muted">
+            <TableHeader className="bg-muted/40">
               {table.getHeaderGroups().map((group) => (
-                <TableRow key={group.id}>
+                <TableRow key={group.id} className="hover:bg-transparent">
                   {group.headers.map((header) => {
                     const { column } = header;
                     if (!column.getCanSort()) {
                       return (
-                        <TableHead key={header.id} className="px-3">
+                        <TableHead key={header.id} className={HEAD_CLASS}>
                           <table.FlexRender header={header} />
                         </TableHead>
                       );
@@ -366,19 +339,19 @@ export function HandoverTable({ items, sources, onInspectSource }: HandoverTable
                     return (
                       <TableHead
                         key={header.id}
-                        className="px-3"
+                        className={HEAD_CLASS}
                         aria-sort={ARIA_SORT[direction]}
                       >
                         <Button
                           type="button"
                           variant="ghost"
-                          size="sm"
-                          className="-ml-2.5"
+                          size="xs"
+                          className="-ml-1.5 text-[11px] tracking-wider text-muted-foreground uppercase"
                           onClick={column.getToggleSortingHandler()}
                         >
                           <table.FlexRender header={header} />
                           <SortIcon
-                            className={cn(direction === "none" && "text-muted-foreground")}
+                            className={cn(direction === "none" ? "opacity-50" : "text-foreground")}
                             aria-hidden
                           />
                         </Button>
@@ -391,11 +364,11 @@ export function HandoverTable({ items, sources, onInspectSource }: HandoverTable
             <TableBody>
               {rows.length > 0 ? (
                 rows.map((row) => (
-                  <TableRow key={row.id}>
+                  <TableRow key={row.id} className="hover:bg-muted/25">
                     {row.getAllCells().map((cell) => (
                       <TableCell
                         key={cell.id}
-                        className={cn("px-3 py-2.5 align-top", COLUMN_CLASS[cell.column.id])}
+                        className={cn("px-4 py-3.5 align-top", COLUMN_CLASS[cell.column.id])}
                       >
                         <table.FlexRender cell={cell} />
                       </TableCell>

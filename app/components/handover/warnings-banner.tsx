@@ -7,15 +7,15 @@ import { cn } from "~/lib/utils";
 export function WarningsBanner({ warnings }: { warnings: string[] }) {
   if (warnings.length === 0) return null;
   return (
-    <Alert className="border-warning/50 bg-warning-surface text-warning">
-      <TriangleAlert aria-hidden="true" />
-      <AlertTitle className="font-semibold">
+    <Alert className="border-amber-200 bg-amber-50/60 text-foreground dark:border-amber-500/25 dark:bg-amber-500/5">
+      <TriangleAlert className="text-amber-600!" aria-hidden="true" />
+      <AlertTitle>
         {warnings.length === 1
           ? "1 warning about this handover"
           : `${warnings.length} warnings about this handover`}
       </AlertTitle>
-      <AlertDescription className="text-foreground">
-        <ul className="list-disc space-y-1 pl-4">
+      <AlertDescription className="text-foreground/80">
+        <ul className="list-disc space-y-1 pl-4 leading-relaxed marker:text-amber-600/60">
           {warnings.map((warning, index) => (
             <li key={index} className="break-words">
               {warning}
@@ -49,10 +49,10 @@ export function HandoverErrorBanner({
   return (
     <Alert
       variant="destructive"
-      className="border-destructive/50 bg-destructive-surface"
+      className="border-destructive/20 bg-destructive-surface"
     >
       <CircleX aria-hidden="true" />
-      <AlertTitle className="line-clamp-none font-semibold">
+      <AlertTitle className="line-clamp-none">
         Handover could not be generated
         {reference.length > 0 && (
           <span className="ml-2 font-mono text-xs font-normal">
@@ -73,9 +73,11 @@ export function HandoverErrorBanner({
         )}
         <Button
           type="button"
+          variant="outline"
+          size="sm"
           onClick={onRetry}
           disabled={isRetrying}
-          className="mt-1 bg-destructive text-destructive-foreground hover:bg-destructive/90 dark:bg-destructive"
+          className="mt-1 bg-card text-foreground"
         >
           <RotateCw
             className={cn(isRetrying && "animate-spin")}

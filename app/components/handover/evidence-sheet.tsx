@@ -47,12 +47,12 @@ export function EvidenceSheet({
 
         {item ? (
           <>
-            <div className="max-h-[40dvh] shrink-0 space-y-2.5 overflow-y-auto border-b bg-card p-4">
-              <div className="flex flex-wrap gap-1.5">
+            <div className="max-h-[40dvh] shrink-0 overflow-y-auto border-b bg-card p-4">
+              <div className="flex flex-wrap items-center gap-3">
                 <PriorityBadge priority={item.priority} />
                 <StateBadge state={item.state} />
               </div>
-              <p className="text-sm leading-relaxed font-medium break-words whitespace-pre-line">
+              <p className="mt-2.5 text-sm leading-relaxed break-words whitespace-pre-line">
                 {item.text}
               </p>
               <FlagList flags={item.flags} />
@@ -67,10 +67,14 @@ export function EvidenceSheet({
                   <Button
                     key={refId}
                     type="button"
-                    size="sm"
-                    variant={refId === activeRefId ? "default" : "outline"}
+                    size="xs"
+                    variant="outline"
                     aria-current={refId === activeRefId ? "true" : undefined}
-                    className="font-mono text-xs"
+                    className={cn(
+                      "font-mono text-[11px] font-normal text-muted-foreground shadow-none",
+                      refId === activeRefId &&
+                        "border-foreground/30 bg-muted text-foreground",
+                    )}
                     onClick={() => onSelectRef(refId)}
                   >
                     {refId}
@@ -168,19 +172,26 @@ function SourceCard({
       ref={ref}
       aria-current={active ? "true" : undefined}
       className={cn(
-        "space-y-3 rounded-lg border bg-card p-3",
-        active && "border-ring ring-2 ring-ring",
+        "space-y-3 rounded-lg border p-4",
+        active ? "border-foreground/30 bg-muted/20" : "bg-card",
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="min-w-0 font-mono text-sm break-all">{refId}</h3>
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h3 className="min-w-0 font-mono text-[13px] tracking-normal break-all">
+            {refId}
+          </h3>
+          {active && (
+            <span className="text-[11px] text-muted-foreground">Selected</span>
+          )}
+        </div>
         {source && <SourceKindBadge refId={refId} source={source} />}
       </div>
 
       {source ? (
         <>
           {metadata.length > 0 && (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-xs">
               {metadata.map(({ label, value }) => (
                 <div key={label} className="contents">
                   <dt className="text-muted-foreground">{label}</dt>
@@ -190,16 +201,16 @@ function SourceCard({
             </dl>
           )}
           {/* SECURITY: untrusted input. Keep as a JSX text child; never parse as HTML or Markdown. */}
-          <pre className="rounded-md border bg-muted/60 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+          <pre className="rounded-md border border-border bg-muted/40 p-3.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
             <code>{source.text}</code>
           </pre>
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
             Verbatim source — rendered as untrusted plain text
           </p>
         </>
       ) : (
-        <p className="rounded-md border border-warning/40 bg-warning-surface p-3 text-sm text-warning">
+        <p className="rounded-md bg-warning-surface p-3.5 text-xs leading-relaxed text-warning">
           This source was cited but is missing from the response. Check the
           original log before relying on this item.
         </p>

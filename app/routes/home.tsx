@@ -1,7 +1,4 @@
 import {
-  Building2,
-  Calendar,
-  Clock,
   FileCode2,
   LayoutList,
   RefreshCw,
@@ -20,7 +17,6 @@ import {
   HandoverErrorBanner,
   WarningsBanner,
 } from "~/components/handover/warnings-banner";
-import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
   Select,
@@ -29,7 +25,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
-import { Separator } from "~/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import {
   HandoverApiError,
@@ -37,6 +32,7 @@ import {
   useSampleFeed,
 } from "~/lib/handover/client";
 import type { HandoverItem, HandoverRequest } from "~/lib/handover/types";
+import { cn } from "~/lib/utils";
 import type { Route } from "./+types/home";
 
 export function meta({}: Route.MetaArgs) {
@@ -173,86 +169,66 @@ export default function Home() {
 
   const hotel = activeRequest?.hotel ?? sampleQuery.data?.hotel;
   const response = handoverQuery.data;
+  const feedMeta = response?.meta;
+
+  const headerMeta = [
+    hotel?.id,
+    hotel?.timezone,
+    "07:00 cutoff",
+    feedMeta &&
+      `${feedMeta.eventCount} events${
+        feedMeta.excludedFutureEvents > 0
+          ? ` (${feedMeta.excludedFutureEvents} future excluded)`
+          : ""
+      }`,
+    feedMeta && `${feedMeta.proseChunks} prose`,
+  ].filter(Boolean);
 
   return (
     <div className="min-h-dvh bg-background text-foreground">
       <header className="sticky top-0 z-20 border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/85">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Building2
-                className="size-4 shrink-0 text-primary"
-                aria-hidden="true"
-              />
-              <h1 className="truncate text-base font-semibold sm:text-lg">
-                {hotel?.name ?? "Night-Shift Handover"}
-              </h1>
-              {hotel && (
-                <Badge
-                  variant="secondary"
-                  className="font-mono text-[11px] font-normal"
-                >
-                  {hotel.id} · {hotel.timezone}
-                </Badge>
-              )}
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold tracking-tight">
+              {hotel?.name ?? "Night-Shift Handover"}
+            </h1>
+            <p className="text-xs text-muted-foreground tabular-nums">
+              {headerMeta.join(" · ")}
               {isCustomFeed && (
-                <Badge
-                  variant="outline"
-                  className="border-warning/60 bg-warning-surface text-warning text-[11px]"
-                >
-                  Custom payload
-                </Badge>
-              )}
-            </div>
-            <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1">
-                <Clock className="size-3.5" aria-hidden="true" />
-                Shift cutoff: 07:00 {hotel?.timezone ?? ""}
-              </span>
-              {response?.meta && (
-                <span>
-                  {response.meta.eventCount} events included
-                  {response.meta.excludedFutureEvents > 0
-                    ? ` (${response.meta.excludedFutureEvents} future excluded)`
-                    : ""}
-                  {" · "}
-                  {response.meta.proseChunks} prose excerpts
+                <span className="font-medium text-warning">
+                  {" · "}Custom payload
                 </span>
               )}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              <Calendar
-                className="size-4 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Select
-                value={activeRequest?.morningDate ?? ""}
-                onValueChange={handleMorningChange}
-                disabled={!activeRequest}
+            <Select
+              value={activeRequest?.morningDate ?? ""}
+              onValueChange={handleMorningChange}
+              disabled={!activeRequest}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label="Select handover morning date"
+                className="w-[268px] max-w-full bg-card font-mono text-xs"
               >
-                <SelectTrigger
-                  aria-label="Select handover morning date"
-                  className="w-[268px] bg-background font-mono text-xs"
-                >
-                  <SelectValue placeholder="Loading mornings..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {availableMornings.map((date) => (
-                    <SelectItem key={date} value={date} className="font-mono text-xs">
-                      {formatMorningLabel(date)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+                <SelectValue placeholder="Loading mornings..." />
+              </SelectTrigger>
+              <SelectContent>
+                {availableMornings.map((date) => (
+                  <SelectItem key={date} value={date} className="font-mono text-xs">
+                    {formatMorningLabel(date)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
             <Button
               type="button"
               variant="outline"
               size="sm"
+              className="bg-card"
               onClick={() => handoverQuery.refetch()}
               disabled={!activeRequest || handoverQuery.isFetching}
             >
@@ -267,8 +243,9 @@ export default function Home() {
 
             <Button
               type="button"
-              variant="secondary"
+              variant="ghost"
               size="sm"
+              className="sm:-mr-2.5"
               onClick={() => setPayloadOpen(true)}
               disabled={!activeRequest}
             >
@@ -279,7 +256,7 @@ export default function Home() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-5xl space-y-5 px-4 py-6 sm:px-6">
         {sampleQuery.isError && !customRequest && (
           <HandoverErrorBanner
             error={toBannerError(sampleQuery.error)}
@@ -310,7 +287,7 @@ export default function Home() {
             {handoverQuery.isFetching && (
               <div
                 aria-live="polite"
-                className="flex items-center gap-2 rounded-md border bg-info-surface px-3 py-2 text-xs text-info"
+                className="flex items-center gap-2 text-xs text-muted-foreground"
               >
                 <RefreshCw className="size-3.5 animate-spin" aria-hidden="true" />
                 Refreshing handover for {activeRequest?.morningDate}...
@@ -326,43 +303,41 @@ export default function Home() {
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <TabsList>
-                  <TabsTrigger value="briefing" className="gap-1.5">
+                  <TabsTrigger value="briefing" className="gap-1.5 px-3 text-[13px]">
                     <LayoutList className="size-3.5" aria-hidden="true" />
                     Morning Briefing
                   </TabsTrigger>
-                  <TabsTrigger value="table" className="gap-1.5">
+                  <TabsTrigger value="table" className="gap-1.5 px-3 text-[13px]">
                     <Table2 className="size-3.5" aria-hidden="true" />
                     Operations Table
-                    <Badge
-                      variant="secondary"
-                      className="ml-1 h-4 px-1.5 font-mono text-[10px]"
-                    >
+                    <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
                       {response.items.length}
-                    </Badge>
+                    </span>
                   </TabsTrigger>
                 </TabsList>
 
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
                   <span>
-                    Morning:{" "}
-                    <strong className="font-mono text-foreground">
+                    Morning{" "}
+                    <span className="font-mono text-foreground">
                       {response.morningDate}
-                    </strong>
+                    </span>
                   </span>
                   {response.meta?.mode && (
-                    <>
-                      <Separator orientation="vertical" className="h-3.5" />
-                      <Badge
-                        variant={
-                          response.meta.mode === "live" ? "default" : "outline"
-                        }
-                        className="text-[11px]"
-                      >
-                        {response.meta.mode === "live"
-                          ? "Live AI Pipeline"
-                          : "Preview Fixture Mode"}
-                      </Badge>
-                    </>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          response.meta.mode === "live"
+                            ? "bg-emerald-500"
+                            : "bg-amber-500",
+                        )}
+                        aria-hidden="true"
+                      />
+                      {response.meta.mode === "live"
+                        ? "Live"
+                        : "Preview fixture"}
+                    </span>
                   )}
                 </div>
               </div>
