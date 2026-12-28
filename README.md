@@ -1,87 +1,96 @@
-# Welcome to React Router!
+# Night-Shift Handover Service
 
-A modern, production-ready template for building full-stack React applications using React Router.
+Action-first morning handover generator for hotel front-desk operations, built for the Vouch Full Stack Engineer assessment.
 
-[![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz.svg)](https://stackblitz.com/github/remix-run/react-router-templates/tree/main/default)
+Turns a hotel's structured front-desk events (`events.json`) and messy, potentially multilingual relief-staff prose logs (`night-logs.md`) into a grounded morning handover with verbatim source evidence behind every statement.
 
-## Features
+## Architecture
 
-- 🚀 Server-side rendering
-- ⚡️ Hot Module Replacement (HMR)
-- 📦 Asset bundling and optimization
-- 🔄 Data loading and mutations
-- 🔒 TypeScript by default
-- 🎉 TailwindCSS for styling
-- 📖 [React Router docs](https://reactrouter.com/)
+Linear 4-stage pipeline (`POST /handover`) with deterministic guardrails on both sides of the LLM:
 
-## Getting Started
+1. **Validate (`app/lib/handover/server/validation.ts`)** — Strict Zod v4 validation (`400` on malformed JSON, invalid calendar dates like `2026-02-30`, invalid timezones, missing ISO offsets, or wrong field types; `405` on non-POST).
+2. **Window & Chunk (`time-window.ts`, `prose-chunker.ts`, `prose-date-resolver.ts`)** — Enforces the **07:00 hotel-timezone shift cutoff** in code (fixed UTC offsets and IANA timezones with DST), sorts events chronologically, excludes post-cutoff entries before synthesis, and slices prose into 100% verbatim excerpts (`prose_1..N`). Undated/non-standard multilingual prose runs through a conditional lightweight date resolver (`claude-haiku-5-5`) before applying the same deterministic cutoff.
+3. **Synthesize (`synthesizer.ts`)** — Single structured Anthropic SDK call (`claude-sonnet-5-6`, strict JSON tool schema `emit_handover`) with escaped `<untrusted_hotel_logs>` isolation against prompt injection and XML breakout.
+4. **Verify & Log (`grounding-verifier.ts`, `service.ts`, `logger.ts`)** — Strips unknown/future refs, populates `sources[id].text` strictly verbatim from raw input, rejects prompt-injection suppression (`502`), rejects bucket-vs-state contradictions (`INVALID_STATE_TRANSITION`) and unsupported clock times/currency amounts (`UNSUPPORTED_FACT_IN_ITEM`) with a 1-shot automated repair retry, auto-surfaces any omitted open structured event, and emits single-line structured JSON logs (`requestId`, `hotelId`, `morningDate`, `reason`, tokens, latency).
 
-### Installation
+The browser UI (`/`) uses the exact same `POST /handover` endpoint (pre-loaded from `GET /api/sample`) and renders all source text as plain React JSX (XSS-safe).
 
-Install the dependencies:
+## Local Setup
 
-```bash
-npm install
-```
-
-### Development
-
-Start the development server with HMR:
+Requires **Node.js >= 22.22** (production runtime) and **Bun >= 1.4** (package manager & scripts).
 
 ```bash
-npm run dev
+cp .env.example .env
+# Add your ANTHROPIC_API_KEY to .env
+
+bun install
+bun run dev        # http://localhost:5173
 ```
 
-Your application will be available at `http://localhost:5173`.
-
-## Building for Production
-
-Create a production build:
+Production build & run:
 
 ```bash
-npm run build
+bun run build
+bun --env-file=.env run start   # http://localhost:3000
 ```
 
-## Deployment
-
-### Docker Deployment
-
-To build and run using Docker:
+## Verification & Formal Checks
 
 ```bash
-docker build -t my-app .
-
-# Run the container
-docker run -p 3000:3000 my-app
+bun run typecheck                     # react-router typegen && tsc
+bun run test                          # 175 Vitest unit + fast-check property + 20 adversarial variants
+bun run build                         # client + SSR production bundle
+npx --yes tla specs/handover.tla.ts   # TLA-ts formal model over real cutoff & verifier code
 ```
 
-The containerized application can be deployed to any platform that supports Docker, including:
+## API Usage (`POST /handover`)
 
-- AWS ECS
-- Google Cloud Run
-- Azure Container Apps
-- Digital Ocean App Platform
-- Fly.io
-- Railway
+Replace `http://localhost:3000` with the deployed URL.
 
-### DIY Deployment
+### Generate a handover from the bundled sample data (30 May 2026)
 
-If you're familiar with deploying Node applications, the built-in app server is production-ready.
-
-Make sure to deploy the output of `npm run build`
-
+```bash
+curl -sS -X POST http://localhost:3000/handover \
+  -H "Content-Type: application/json" \
+  -d "$(node -e '
+    const fs = require("fs");
+    const sample = JSON.parse(fs.readFileSync("data/events.json", "utf8"));
+    const proseText = fs.readFileSync("data/night-logs.md", "utf8");
+    process.stdout.write(JSON.stringify({
+      hotel: sample.hotel,
+      events: sample.events,
+      proseText,
+      morningDate: "2026-05-30"
+    }));
+  ')" | jq .
 ```
-├── package.json
-├── package-lock.json (or pnpm-lock.yaml, or bun.lockb)
-├── build/
-│   ├── client/    # Static assets
-│   └── server/    # Server-side code
+
+### Empty-feed warning check
+
+```bash
+curl -sS -X POST http://localhost:3000/handover \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hotel": { "id": "lumen-sg", "name": "Lumen Boutique Hotel", "timezone": "+08:00" },
+    "events": [],
+    "proseText": "",
+    "morningDate": "2026-05-30"
+  }' | jq .
 ```
 
-## Styling
+## Deployment (Docker / Node 22)
 
-This template comes with [Tailwind CSS](https://tailwindcss.com/) already configured for a simple default starting experience. You can use whatever CSS framework you prefer.
+The multi-stage [Dockerfile](./Dockerfile) builds with Bun and runs the production server as non-root `USER node` on `node:22-alpine` with `/app/data` bundled.
 
----
+```bash
+docker build -t vouch-handover .
+docker run --env-file .env -p 3000:3000 vouch-handover
+```
 
-Built with ❤️ using React Router.
+> **Hosting note:** Full weekly handovers take ~30–40s on `claude-sonnet-5-6` (up to ~60s if a grounding repair retry triggers). Deploy on a container host with >=90s HTTP timeouts (e.g., Railway, Render, Fly.io) rather than a 10–30s serverless tier.
+
+## Key Docs
+
+- [DECISIONS.md](./DECISIONS.md) — Tradeoffs, reconciliation, grounding architecture, verified AI findings, and limits.
+- [AGENTS.md](./AGENTS.md) / [CLAUDE.md](./CLAUDE.md) — Repo invariants, stack notes, and verification rules for coding agents.
+- [specs/handover.tla.ts](./specs/handover.tla.ts) — Formal TLA-ts model checking cutoff, grounding, recall, and state invariants.
