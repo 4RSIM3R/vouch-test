@@ -11,6 +11,7 @@ export type HandoverErrorCode =
   | "LLM_INVALID_OUTPUT"
   | "GROUNDING_VERIFICATION_FAILED"
   | "INVALID_STATE_TRANSITION"
+  | "UNSUPPORTED_FACT_IN_ITEM"
   | "SUSPECTED_PROMPT_INJECTION_SUPPRESSION"
   | "INTERNAL_ERROR"
   // Keeps autocomplete for the known codes while allowing routes to add their own.

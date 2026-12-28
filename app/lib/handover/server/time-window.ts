@@ -151,6 +151,13 @@ function formatLocalIso(epochMs: number, offsetAt: OffsetLookup): string {
   return `${wall}${offsetMs < 0 ? "-" : "+"}${hours}:${minutes}`;
 }
 
+/** "HH:MM" on the hotel's clock for a timestamp with an offset, or null if it is unreadable. */
+export function toHotelClockTime(timestamp: string, timezone: string): string | null {
+  const epochMs = Date.parse(timestamp);
+  if (Number.isNaN(epochMs)) return null;
+  return formatLocalIso(epochMs, createOffsetLookup(timezone)).slice(11, 16);
+}
+
 /** Epoch ms of 07:00 on `morningDate` in `timezone`. Throws RangeError if either is invalid. */
 export function parseShiftCutoffMs(morningDate: string, timezone: string): number {
   return cutoffMs(morningDate, createOffsetLookup(timezone));

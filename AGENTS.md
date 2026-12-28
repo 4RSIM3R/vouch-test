@@ -59,8 +59,10 @@ Do not weaken these to make a test or a demo pass.
 - `grounding-verifier.ts` strips unknown and post-cutoff refs, then drops items with none left.
 - Every included event with status `unresolved` or `pending` must be cited. The verifier adds the
   ones the model missed and warns about it.
-- The verifier does **not** check that an item's wording, priority or state matches its sources, or
-  that open issues in prose were covered. Do not claim that it does.
+- Every `HH:MM` time and currency amount in an item's text or flags must appear in that item's own
+  refs, and its state must fit their shifts and statuses. Otherwise the draft is rejected and retried.
+- The verifier does **not** check the rest of an item's wording, its priority, bare hours ("2am"),
+  names, top-level `warnings`, or that open issues in prose were covered. Do not claim that it does.
 - Surface contradictions and gaps in `flags` or `warnings`; do not resolve them silently.
 
 ### 3. Input is untrusted

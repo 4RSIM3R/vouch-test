@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { GroundingVerificationError } from "~/lib/handover/server/errors";
 import {
   findStateTransitionViolation,
+  findUnsupportedFactViolation,
   verifyAndAssembleHandover,
   type AllowedSourceEntry,
   type RawSynthesizedHandover,
@@ -187,6 +188,106 @@ describe("reference checking", () => {
   });
 });
 
+describe("clock times and currency amounts", () => {
+  function violation(
+    text: string,
+    source: Partial<AllowedSourceEntry["source"]>,
+    { flags, timezone }: { flags?: string[]; timezone?: string } = {},
+  ) {
+    const entry: AllowedSourceEntry = {
+      id: "evt_1",
+      bucket: "tonight",
+      source: { kind: "event", text: "", ...source },
+    };
+    return findUnsupportedFactViolation(
+      text,
+      flags,
+      ["evt_1"],
+      new Map([["evt_1", entry]]),
+      timezone,
+    );
+  }
+
+  it.each([
+    ["at 06:00", "promised 6am opening"],
+    ["at 03:05", "seen 3:05"],
+    ["at 3:05", "seen 03:05"],
+    ["at 01:00", "around 1am"],
+    ["at 00:00", "at 12am"],
+    ["at 13:00", "at 1pm"],
+    ["at 23:30", "at 11:30pm"],
+    ["at 11:30 pm", "at 23:30"],
+    ["at 03:00", "about 3 a.m. he called"],
+    ["at 18:30", "at 6.30pm"],
+    ["at 23:30", "at 2330hrs"],
+    ["at 03:00", "3点 来电"],
+    ["at 03:00", "凌晨3点"],
+    ["at 06:00", "早上6点"],
+    ["at 23:30", "晚上十一点半"],
+    ["at 15:05", "下午3点05分"],
+    ["at 03:00", "jam 3 pagi"],
+    ["at 20:30", "pukul 8.30 malam"],
+    ["from 02:15-03:05", "02:15 to 03:05"],
+  ])("accepts %j from %j", (text, source) => {
+    expect(violation(text, { text: source })).toBeNull();
+  });
+
+  it.each([
+    ["at 15:00", "at 3am"],
+    ["at 3:05pm", "at 03:05"],
+    ["from 02:15-03:05", "at 03:05"],
+    ["by 07:00", "at 03:05"],
+  ])("rejects %j from %j", (text, source) => {
+    expect(violation(text, { text: source })).toContain("clock time");
+  });
+
+  it("reads a timestamp's time, but not its seconds or UTC offset", () => {
+    const timestamp = "2026-05-29T03:05:00+08:00";
+    expect(violation("at 03:05", { timestamp })).toBeNull();
+    expect(violation("at 05:00", { timestamp })).toContain('"05:00"');
+    expect(violation("at 08:00", { timestamp })).toContain('"08:00"');
+    expect(violation(`logged ${timestamp} (UTC+08:00)`, { timestamp })).toBeNull();
+  });
+
+  it("accepts the hotel's local time for a timestamp logged in another offset", () => {
+    const timestamp = "2026-05-28T19:05:00Z";
+    expect(violation("at 03:05", { timestamp }, { timezone: "Asia/Singapore" })).toBeNull();
+    expect(violation("at 02:15", { timestamp }, { timezone: "Asia/Singapore" })).not.toBeNull();
+  });
+
+  it("exempts 07:00 only in a sentence about the cutoff or shift", () => {
+    expect(violation("Open at the 07:00 shift cutoff.", {})).toBeNull();
+    expect(violation("Shift was quiet. Guest leaves at 07:00.", {})).toContain('"07:00"');
+  });
+
+  it.each([
+    ["IDR 500,000", "IDR 500000"],
+    ["Rp 500.000", "IDR 500000"],
+    ["IDR 500,000", "refund 500k"],
+    ["SGD 100.00", "SGD 100"],
+    ["500 SGD", "SGD 500"],
+    ["S$1,234.50", "1.234,50"],
+    ["Room 214 SGD 100", "SGD 100"],
+    ["Rm 204 is empty", "nothing"],
+  ])("accepts the amount in %j from %j", (text, source) => {
+    expect(violation(text, { text: source })).toBeNull();
+  });
+
+  it.each(["SGD 1000", "$1,000", "RM 250", "250 EUR", "US$99.50", "€20", "SGD 1k"])(
+    "rejects the invented amount %j",
+    (text) => {
+      expect(violation(`Charge ${text}.`, { text: "Deposit SGD 100, 1 night" })).toContain(text);
+    },
+  );
+
+  it("checks flags and reports every unsupported fact at once", () => {
+    const result = violation("Seen at 02:15", { text: "x" }, { flags: ["SGD 50 unpaid"] });
+    expect(result).toContain('"02:15"');
+    expect(result).toContain('"SGD 50"');
+    expect(result).toContain("[evt_1]");
+  });
+});
+
 describe("suppressed or fabricated output", () => {
   it.each(["unresolved", "pending"])(
     "rejects an empty handover while an event is %s",
@@ -298,6 +399,8 @@ const anyText = fc.oneof(
   fc.string({ unit: "grapheme", maxLength: 60 }),
   fc.string({ maxLength: 400 }),
   fc.constantFrom("", "   ", "<script>alert(1)</script>", "保险箱打不开了", " padded\n text "),
+  // Shared by items and sources, so facts are sometimes supported and sometimes borrowed.
+  fc.constantFrom("Seen at 02:15.", "Seen at 03:05.", "Deposit SGD 100.", "Fee SGD 1,000."),
 );
 
 const sourceEntry: fc.Arbitrary<AllowedSourceEntry> = fc
@@ -357,6 +460,7 @@ async function assertForVerified(
   ) => void,
 ): Promise<void> {
   let verifiedRuns = 0;
+  let factRejections = 0;
   await fc.assert(
     fc.property(sourceList, rawHandover, (sources, raw) => {
       const allowed = new Map(sources.map((entry) => [entry.id, entry]));
@@ -364,6 +468,7 @@ async function assertForVerified(
         .map((item) => ({
           state: item.state,
           text: item.text.trim(),
+          flags: item.flags,
           refs: [...new Set(item.refs)].filter((ref) => allowed.has(ref)),
         }))
         .filter((item) => item.text !== "" && item.refs.length > 0);
@@ -375,13 +480,23 @@ async function assertForVerified(
         expect(() => verify(sources, raw)).toThrow(GroundingVerificationError);
         return;
       }
+      const hasFactViolation = survivingItems.some(
+        (item) => findUnsupportedFactViolation(item.text, item.flags, item.refs, allowed) !== null,
+      );
+      if (hasFactViolation) {
+        factRejections += 1;
+        expect(captureError(() => verify(sources, raw)).code).toBe("UNSUPPORTED_FACT_IN_ITEM");
+        return;
+      }
       if (allowed.size > 0) verifiedRuns += 1;
       check(verify(sources, raw), allowed);
     }),
-    { numRuns: 300 },
+    // Most random drafts are rightly rejected, so many runs are needed to verify enough of them.
+    { numRuns: 1_500 },
   );
   // Guards against the generators drifting until the property checks nothing.
   expect(verifiedRuns).toBeGreaterThan(20);
+  expect(factRejections).toBeGreaterThan(0);
 }
 
 describe("properties of every verified handover", () => {

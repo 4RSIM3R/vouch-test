@@ -174,6 +174,7 @@ Judge priority by the consequence of leaving the issue until later, and apply th
 
 # Grounding
 - State only what the cited records say. Never add a deadline, amount, room, guest name, cause, approval or outcome that is not there. If you suggest a next step, it must follow directly from the records and must read as a suggestion, not as something already arranged.
+- Never borrow a timestamp, time window, room number, guest name or monetary amount from a neighbouring record. Every clock time (HH:MM) and currency amount in an item must come directly from the records listed in that item's own "refs".
 - Relative time words ("tonight", "tomorrow morning", "next day", "明天一早") belong to the record they appear in. Resolve them against that record's own timestamp or shift, never against the handover morning, and give the original wording with the date it was written.
 - If a relative date has more than one reasonable reading, do not choose one silently. Examples are "tomorrow morning" written after midnight, or a stated length of stay that disagrees with a departure note. State both readings, add a flag to the item, and add a warning.
 - If a time-critical event from a prior shift may already have passed with no recorded outcome, say that the outcome is unknown and ask for it to be checked.

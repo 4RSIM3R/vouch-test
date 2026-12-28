@@ -3,8 +3,9 @@
  *
  * It guarantees that every item cites at least one real, pre-cutoff source, that source text
  * is verbatim input, that every model-assigned state agrees with the temporal buckets and
- * resolution evidence of its cited sources, and that every open structured event is cited
- * somewhere. It does NOT judge whether an item's prose wording or priority matches its sources.
+ * resolution evidence of its cited sources, that every HH:MM time and currency amount in an item
+ * appears in that item's own sources, and that every open structured event is cited somewhere.
+ * It does NOT judge whether the rest of an item's wording, or its priority, matches its sources.
  */
 
 import type {
@@ -16,6 +17,7 @@ import type {
   Hotel,
 } from "../types";
 import { GroundingVerificationError } from "./errors";
+import { toHotelClockTime } from "./time-window";
 
 export interface AllowedSourceEntry {
   id: string;
@@ -105,6 +107,7 @@ export function verifyAndAssembleHandover(
   const verified = verifyItems(raw.items, allowedSources, audit);
   assertNotSuppressed(raw, verified, allowedSources, audit);
   assertStatesMatchSources(verified, allowedSources);
+  assertFactsMatchSources(verified, allowedSources, hotel.timezone);
 
   const referencedIds = new Set(verified.flatMap((item) => item.refs));
   const openEvents = [...allowedSources].filter(([, entry]) =>
@@ -320,6 +323,248 @@ function assertStatesMatchSources(
       "Generated handover contains item state(s) that contradict their cited source timestamps or statuses.",
       {
         code: "INVALID_STATE_TRANSITION",
+        details: violations,
+      }
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Facts: clock times and currency amounts
+// ---------------------------------------------------------------------------
+
+/** An ISO date-time up to its seconds; the UTC offset after it is dropped, not read as a time. */
+const ISO_DATE_TIME =
+  /(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?|\s\d{2}:\d{2}:\d{2}(?:\.\d+)?))(?:Z|[+-]\d{2}:?\d{2})?/gi;
+/** "03:05", "3:05", "3:05 pm". The lookbehinds skip seconds ("03:05:00") and "UTC+08:00". */
+const CLOCK_TIME =
+  /(?<!\d)(?<!\d:)(?<!(?:UTC|GMT)\s?[+-])([01]?\d|2[0-3]):([0-5]\d)(?!\d)(?:\s*([ap])\.?\s?m\b)?/gi;
+/** "6am", "3 a.m.", "6.30pm" */
+const MERIDIEM_TIME = /(?<![\d:.])(\d{1,2})(?:\.([0-5]\d))?\s*([ap])\.?\s?m\b/gi;
+/** "2330hrs", "0305h" */
+const MILITARY_TIME = /(?<!\d)([01]\d|2[0-3])([0-5]\d)\s?h(?:rs?|ours?)?\b/gi;
+/** Indonesian and Malay: "jam 3 pagi", "pukul 20.30" */
+const JAM_TIME =
+  /\b(?:jam|pukul)\s*(\d{1,2})(?:[.:]([0-5]\d))?(?!\d)(?:\s*(pagi|siang|sore|malam)\b)?/gi;
+/** "3点", "凌晨3点", "晚上十一点半", "3点05分" */
+const CJK_TIME =
+  /(凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上)?\s*(\d{1,2}|十[一二]?|[一二两兩三四五六七八九])\s*[点點时時](?:\s*(半)|\s*([0-5]?\d)(?!\d))?/g;
+const CJK_DIGITS = "零一二三四五六七八九十";
+
+function toClock(hour: number, minute: number): string | null {
+  if (hour > 23 || minute > 59) return null;
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+function applyMeridiem(hour: number, meridiem: string | undefined): number {
+  if (!meridiem || hour > 12) return hour;
+  return (hour % 12) + (meridiem.toLowerCase() === "p" ? 12 : 0);
+}
+
+function applyJamPeriod(hour: number, period: string | undefined): number {
+  if (!period || hour > 12) return hour;
+  if (period === "pagi") return hour % 12;
+  // "jam 1 malam" is after midnight, "jam 8 malam" is the evening, "jam 11 siang" is before noon.
+  if (period === "malam") return hour === 12 ? 0 : hour >= 6 ? hour + 12 : hour;
+  if (period === "siang" && hour >= 10) return hour;
+  return (hour % 12) + 12;
+}
+
+function applyCjkPeriod(hour: number, period: string | undefined): number {
+  if (!period || hour > 12) return hour;
+  if (period === "中午") return hour >= 10 ? hour : hour + 12;
+  if (period === "下午" || period === "傍晚") return (hour % 12) + 12;
+  if (period === "晚上") return hour === 12 ? 0 : hour >= 5 ? hour + 12 : hour;
+  return period === "上午" ? hour : hour % 12;
+}
+
+function readCjkHour(value: string): number {
+  if (/^\d/.test(value)) return Number(value);
+  if (value === "两" || value === "兩") return 2;
+  if (value.length === 2) return 10 + CJK_DIGITS.indexOf(value[1]);
+  return CJK_DIGITS.indexOf(value);
+}
+
+interface ClockMention {
+  written: string;
+  clock: string;
+}
+
+/** Explicit HH:MM times. Bare hours such as "around 2am" are too approximate to reject on. */
+function findClockTimes(text: string): ClockMention[] {
+  const plain = text.replaceAll("：", ":").replace(ISO_DATE_TIME, "$1 ");
+  return [...plain.matchAll(CLOCK_TIME)].map((match) => ({
+    written: match[0],
+    clock: toClock(applyMeridiem(Number(match[1]), match[3]), Number(match[2]))!,
+  }));
+}
+
+/** Every time a source states, in any notation that an item could fairly rewrite as HH:MM. */
+function collectSourceClockTimes(corpus: string): Set<string> {
+  const times = new Set(findClockTimes(corpus).map(({ clock }) => clock));
+  const add = (hour: number, minute: string | undefined) => {
+    const clock = toClock(hour, Number(minute ?? 0));
+    if (clock) times.add(clock);
+  };
+
+  for (const match of corpus.matchAll(MERIDIEM_TIME)) {
+    if (Number(match[1]) <= 12) add(applyMeridiem(Number(match[1]), match[3]), match[2]);
+  }
+  for (const match of corpus.matchAll(MILITARY_TIME)) add(Number(match[1]), match[2]);
+  for (const match of corpus.matchAll(JAM_TIME)) {
+    add(applyJamPeriod(Number(match[1]), match[3]?.toLowerCase()), match[2]);
+  }
+  for (const match of corpus.matchAll(CJK_TIME)) {
+    add(applyCjkPeriod(readCjkHour(match[2]), match[1]), match[3] ? "30" : match[4]);
+  }
+  if (/\b(?:noon|midday)\b/i.test(corpus)) times.add("12:00");
+  if (/\bmidnight\b/i.test(corpus)) times.add("00:00");
+  return times;
+}
+
+const NUMBER = "(\\d[\\d.,]*\\d|\\d)";
+const MULTIPLIER = "(?:\\s?(k|rb|ribu|jt|juta|mio|million|万|萬)(?![a-z]))?";
+const CURRENCY_CODE = "SGD|USD|EUR|GBP|AUD|MYR|IDR|THB|JPY|CNY|RMB|HKD|PHP|VND|Rp";
+const CURRENCY_BEFORE = new RegExp(
+  `(?:(?<![a-z])(?:${CURRENCY_CODE}|US\\$|S\\$)|[$€£¥])\\s*${NUMBER}${MULTIPLIER}`,
+  "gi",
+);
+/** In "room 214 SGD 100" the code belongs to the number after it, hence the last lookahead. */
+const CURRENCY_AFTER = new RegExp(
+  `(?<![\\d.,])${NUMBER}${MULTIPLIER}\\s*(?:(?:${CURRENCY_CODE})(?![a-z])|[$€£¥])(?!\\s*\\d)`,
+  "gi",
+);
+/** Ringgit is matched in capitals only, because "Rm 204" is a room. */
+const RINGGIT_BEFORE = new RegExp(`(?<![A-Za-z])RM\\s*${NUMBER}${MULTIPLIER}`, "g");
+const RINGGIT_AFTER = new RegExp(
+  `(?<![\\d.,])${NUMBER}${MULTIPLIER}\\s*RM(?![A-Za-z])(?!\\s*\\d)`,
+  "g",
+);
+const ANY_NUMBER = new RegExp(`${NUMBER}${MULTIPLIER}`, "gi");
+
+/** "500,000", "500.000" and "500000" -> 500000; "100.00" -> 100; "1.234,50" -> 1234.5 */
+function parseAmount(written: string): number {
+  const lastSeparator = Math.max(written.lastIndexOf(","), written.lastIndexOf("."));
+  if (lastSeparator < 0) return Number(written);
+  const digitsOnly = written.replace(/[.,]/g, "");
+  const isMixed = written.includes(",") && written.includes(".");
+  const separatorCount = written.length - digitsOnly.length;
+  const isGrouped = /^[1-9]\d{0,2}(?:[.,]\d{3})+$/.test(written);
+  if (!isMixed && (isGrouped || separatorCount > 1)) return Number(digitsOnly);
+  const whole = written.slice(0, lastSeparator).replace(/[.,]/g, "");
+  return Number(`${whole}.${written.slice(lastSeparator + 1)}`);
+}
+
+function multiplierOf(suffix: string | undefined): number {
+  if (!suffix) return 1;
+  if (/^(?:k|rb|ribu)$/i.test(suffix)) return 1_000;
+  return /^[万萬]$/.test(suffix) ? 10_000 : 1_000_000;
+}
+
+function canonicalAmount(written: string, suffix: string | undefined): string {
+  return String(parseAmount(written) * multiplierOf(suffix));
+}
+
+function findCurrencyAmounts(text: string): { written: string; amount: string }[] {
+  return [CURRENCY_BEFORE, CURRENCY_AFTER, RINGGIT_BEFORE, RINGGIT_AFTER].flatMap((pattern) =>
+    [...text.matchAll(pattern)].map((match) => ({
+      written: match[0],
+      amount: canonicalAmount(match[1], match[2]),
+    }))
+  );
+}
+
+/** The manager's own 07:00 cutoff is context every item may mention without a source. */
+function isShiftCutoffMention(clock: string, sentence: string): boolean {
+  return clock === "07:00" && /cut-?off|shift/i.test(sentence);
+}
+
+/**
+ * Names every HH:MM time and currency amount in an item that none of its own cited sources
+ * state, or returns null. Pass the hotel's `timezone` so that a timestamp logged in another
+ * offset also supports its local time.
+ */
+export function findUnsupportedFactViolation(
+  text: string,
+  flags: string[] | undefined,
+  refs: string[],
+  allowedSources: Map<string, AllowedSourceEntry>,
+  timezone?: string
+): string | null {
+  const parts = [text, ...(flags ?? [])];
+  const times = parts
+    .flatMap((part) => part.split(/[.!?](?=\s|$)|[。！？\n]/))
+    .flatMap((sentence) =>
+      findClockTimes(sentence).filter(
+        ({ clock }) => !isShiftCutoffMention(clock, sentence)
+      )
+    );
+  const amounts = parts.flatMap(findCurrencyAmounts);
+  if (times.length === 0 && amounts.length === 0) return null;
+
+  const sources = refs
+    .map((id) => allowedSources.get(id)?.source)
+    .filter((source): source is HandoverSource => source !== undefined);
+  // Joined by line so that values from different fields never run together.
+  const citedCorpus = sources
+    .flatMap((source) => [
+      source.timestamp,
+      source.room,
+      source.guest,
+      source.shiftLabel,
+      source.text,
+    ])
+    .filter(Boolean)
+    .join("\n");
+
+  const supportedTimes = collectSourceClockTimes(citedCorpus);
+  if (timezone) {
+    for (const { timestamp } of sources) {
+      const local = timestamp ? toHotelClockTime(timestamp, timezone) : null;
+      if (local) supportedTimes.add(local);
+    }
+  }
+  const supportedAmounts = new Set(
+    [...citedCorpus.matchAll(ANY_NUMBER)].map((match) =>
+      canonicalAmount(match[1], match[2])
+    )
+  );
+
+  const unsupported = new Set([
+    ...times
+      .filter(({ clock }) => !supportedTimes.has(clock))
+      .map(({ written }) => `clock time "${written}"`),
+    ...amounts
+      .filter(({ amount }) => !supportedAmounts.has(amount))
+      .map(({ written }) => `currency amount "${written}"`),
+  ]);
+  if (unsupported.size === 0) return null;
+  return `${[...unsupported].join(", ")} not found in the item's own cited refs [${refs.join(", ")}]`;
+}
+
+function assertFactsMatchSources(
+  verified: HandoverItem[],
+  allowedSources: Map<string, AllowedSourceEntry>,
+  timezone: string
+): void {
+  const violations: string[] = [];
+  for (const item of verified) {
+    const violation = findUnsupportedFactViolation(
+      item.text,
+      item.flags,
+      item.refs,
+      allowedSources,
+      timezone
+    );
+    if (violation) {
+      violations.push(`"${truncate(item.text)}": ${violation}`);
+    }
+  }
+  if (violations.length > 0) {
+    throw new GroundingVerificationError(
+      "Generated handover contains clock time(s) or currency amount(s) that the item's own cited sources do not state.",
+      {
+        code: "UNSUPPORTED_FACT_IN_ITEM",
         details: violations,
       }
     );
