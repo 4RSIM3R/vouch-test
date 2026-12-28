@@ -2,6 +2,10 @@
 
 Action-first morning handover generator for hotel front-desk operations, built for the Vouch Full Stack Engineer assessment.
 
+- **Live Browser UI:** https://vouch-test-production-f6864894.up.railway.app/
+- **Live API Endpoint:** `POST https://vouch-test-production-f6864894.up.railway.app/handover`
+- **Repository:** https://github.com/4RSIM3R/vouch-test
+
 Turns a hotel's structured front-desk events (`events.json`) and messy, potentially multilingual relief-staff prose logs (`night-logs.md`) into a grounded morning handover with verbatim source evidence behind every statement.
 
 ## Architecture
@@ -45,12 +49,10 @@ npx --yes tla specs/handover.tla.ts   # TLA-ts formal model over real cutoff & v
 
 ## API Usage (`POST /handover`)
 
-Replace `http://localhost:3000` with the deployed URL.
-
 ### Generate a handover from the bundled sample data (30 May 2026)
 
 ```bash
-curl -sS -X POST http://localhost:3000/handover \
+curl -sS -X POST https://vouch-test-production-f6864894.up.railway.app/handover \
   -H "Content-Type: application/json" \
   -d "$(node -e '
     const fs = require("fs");
@@ -68,7 +70,7 @@ curl -sS -X POST http://localhost:3000/handover \
 ### Empty-feed warning check
 
 ```bash
-curl -sS -X POST http://localhost:3000/handover \
+curl -sS -X POST https://vouch-test-production-f6864894.up.railway.app/handover \
   -H "Content-Type: application/json" \
   -d '{
     "hotel": { "id": "lumen-sg", "name": "Lumen Boutique Hotel", "timezone": "+08:00" },
