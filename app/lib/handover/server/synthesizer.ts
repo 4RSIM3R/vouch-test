@@ -186,7 +186,7 @@ Judge priority by the consequence of leaving the issue until later, and apply th
 Every structured event with status "unresolved" or "pending" must be cited in at least one item's "refs", either in an open item or in the thread that records its resolution. Every issue raised in prose needs an item too. Check both before calling the tool.`;
 
 /** Escaping "<" means log text can never close the wrapper tag around it. */
-function toPromptJson(value: unknown): string {
+export function toPromptJson(value: unknown): string {
   return JSON.stringify(value, null, 1).replaceAll("<", "\\u003c");
 }
 
@@ -327,7 +327,7 @@ function invalidOutput(message: string, details: string[], cause?: unknown): Gen
 }
 
 /** Client-facing messages are fixed text; the provider's own error is kept as `cause` for logs. */
-function toGenerationError(cause: unknown): GenerationError {
+export function toGenerationError(cause: unknown): GenerationError {
   const fail = (message: string, status: number, retryable: boolean) =>
     new GenerationError(message, { code: "LLM_REQUEST_FAILED", status, retryable, cause });
 

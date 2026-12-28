@@ -334,7 +334,11 @@ function indentWidth(text: string): number {
   return indent.replaceAll("\t", "    ").length;
 }
 
-/** One span per top-level bullet or blank-line-separated paragraph. */
+/** Chat/WhatsApp timestamped lines start their own chunk even without a blank line between them. */
+const TIMESTAMP_ENTRY =
+  /^\s*(?:\[\s*\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{2,4})?(?:[,\sT]+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)?\s*\]|\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}[,\sT]+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?\s*[-–—:]|\[\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?\s*\])/i;
+
+/** One span per top-level bullet, timestamped chat line, or blank-line-separated paragraph. */
 function splitBody(lines: Line[]): Span[] {
   const spans: Span[] = [];
   let current: (Span & { bulletIndent: number | null }) | null = null;
@@ -351,11 +355,12 @@ function splitBody(lines: Line[]): Span[] {
     }
 
     const bullet = BULLET.exec(line.text);
+    const isTimestampEntry = !bullet && TIMESTAMP_ENTRY.test(line.text);
     const indent = indentWidth(line.text);
     const bulletIndent: number | null = current?.bulletIndent ?? null;
     // Nested bullets and indented paragraphs stay with their parent, which gives them context.
-    const isNested = bulletIndent !== null && indent >= bulletIndent + 2;
-    const isWrapped = !bullet && !afterBlank;
+    const isNested = !isTimestampEntry && bulletIndent !== null && indent >= bulletIndent + 2;
+    const isWrapped = !bullet && !isTimestampEntry && !afterBlank;
 
     if (current && (isNested || isWrapped)) {
       current.end = line.end;

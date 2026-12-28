@@ -1,4 +1,7 @@
-/** Handover pipeline: window the input, synthesize a draft, then verify it against its sources. */
+/**
+ * Handover pipeline: window the input, date any undated prose, synthesize a draft, then verify it
+ * against its sources.
+ */
 
 import type { HandoverRequest, HandoverResponse } from "../types";
 import { GroundingVerificationError } from "./errors";
@@ -10,6 +13,11 @@ import {
 import { createRequestLogger } from "./logger";
 import { chunkProseLog, type ProseChunk } from "./prose-chunker";
 import {
+  AnthropicProseDateResolver,
+  applyResolvedProseDates,
+  type ProseDateResolver,
+} from "./prose-date-resolver";
+import {
   AnthropicHandoverSynthesizer,
   type HandoverSynthesizer,
   type SynthesizerInput,
@@ -18,6 +26,8 @@ import { prepareEventWindow, type WindowedEvent } from "./time-window";
 
 export interface GenerateHandoverOptions {
   synthesizer?: HandoverSynthesizer;
+  /** Used only when the log contains prose that the chunker could not date. */
+  proseDateResolver?: ProseDateResolver;
   requestId?: string;
   /** Extra synthesis attempts after a draft fails grounding verification. */
   maxRepairAttempts?: number;
@@ -49,9 +59,36 @@ export async function generateHandover(
   const eventWindow = prepareEventWindow(request.events, morningDate, hotel.timezone);
   const proseResult = chunkProseLog(request.proseText, morningDate);
   const excludedFutureEvents = eventWindow.excludedFuture.length;
-  const excludedFutureProseChunks = proseResult.excludedFuture.length;
 
-  if (eventWindow.included.length === 0 && proseResult.included.length === 0) {
+  let includedProseChunks = proseResult.included;
+  let excludedFutureProseChunks = proseResult.excludedFuture.length;
+  let excludedInferredFutureProseChunks = 0;
+  let remainingUndatedCount = 0;
+  let resolvedUndatedProseChunks = 0;
+  let dateResolverModel: string | undefined;
+  // Summed across every model call, so the log shows what the request really cost.
+  let inputTokens = 0;
+  let outputTokens = 0;
+
+  if (proseResult.undatedChunkCount > 0) {
+    const resolver = options.proseDateResolver ?? new AnthropicProseDateResolver();
+    const resolution = await resolver.resolveDates({
+      hotel,
+      morningDate,
+      chunks: proseResult.included.filter((chunk) => chunk.bucket === "undated"),
+    });
+    const applied = applyResolvedProseDates(proseResult.included, resolution.dates, morningDate);
+    includedProseChunks = applied.included;
+    excludedInferredFutureProseChunks = applied.excludedFuture.length;
+    excludedFutureProseChunks += excludedInferredFutureProseChunks;
+    remainingUndatedCount = applied.remainingUndatedCount;
+    resolvedUndatedProseChunks = applied.resolvedCount;
+    dateResolverModel = resolution.model;
+    inputTokens += resolution.usage?.inputTokens ?? 0;
+    outputTokens += resolution.usage?.outputTokens ?? 0;
+  }
+
+  if (eventWindow.included.length === 0 && includedProseChunks.length === 0) {
     const excludedCount = excludedFutureEvents + excludedFutureProseChunks;
     // Prose made up only of headings leaves nothing to report and nothing excluded.
     const reason =
@@ -63,6 +100,10 @@ export async function generateHandover(
       {
         excludedFutureEvents,
         excludedFutureProseChunks,
+        resolvedUndatedProseChunks,
+        dateResolverModel,
+        inputTokens,
+        outputTokens,
         reason,
         durationMs: Date.now() - startedAt,
       },
@@ -72,8 +113,8 @@ export async function generateHandover(
     ]);
   }
 
-  const { events, renamedCount } = withUniqueIds(eventWindow.included, proseResult.included);
-  const allowedSources = buildAllowedSources(events, proseResult.included);
+  const { events, renamedCount } = withUniqueIds(eventWindow.included, includedProseChunks);
+  const allowedSources = buildAllowedSources(events, includedProseChunks);
 
   const synthesizer = options.synthesizer ?? new AnthropicHandoverSynthesizer();
   const synthesizerInput: SynthesizerInput = {
@@ -83,21 +124,18 @@ export async function generateHandover(
     shiftEndIso: eventWindow.shiftEndIso,
     tonightStartIso: eventWindow.tonightStartIso,
     events,
-    proseChunks: proseResult.included,
+    proseChunks: includedProseChunks,
     excludedFutureEvents,
     excludedFutureProseChunks,
   };
 
   let verified: VerifiedHandoverResult;
   let model: string;
-  let inputTokens = 0;
-  let outputTokens = 0;
   let repairFeedback: string | undefined;
 
   for (let attempt = 0; ; attempt++) {
     const result = await synthesizer.synthesize({ ...synthesizerInput, repairFeedback });
     model = result.model;
-    // Summed across attempts, so the log shows what the request really cost.
     inputTokens += result.usage?.inputTokens ?? 0;
     outputTokens += result.usage?.outputTokens ?? 0;
 
@@ -110,7 +148,7 @@ export async function generateHandover(
         meta: {
           eventCount: events.length,
           excludedFutureEvents,
-          proseChunks: proseResult.included.length,
+          proseChunks: includedProseChunks.length,
           mode: "live",
         },
       });
@@ -123,6 +161,9 @@ export async function generateHandover(
         details: error.details,
         attempt: attempt + 1,
         model,
+        dateResolverModel,
+        resolvedUndatedProseChunks,
+        excludedFutureProseChunks,
         inputTokens,
         outputTokens,
         durationMs: Date.now() - startedAt,
@@ -137,7 +178,12 @@ export async function generateHandover(
   }
 
   const { response, audit } = verified;
-  if (proseResult.undatedChunkCount > 0) {
+  if (excludedInferredFutureProseChunks > 0) {
+    response.warnings.push(
+      `${excludedInferredFutureProseChunks} undated prose excerpt(s) were inferred to be after ${morningDate} and excluded before synthesis; verify the original log if anything appears missing.`,
+    );
+  }
+  if (remainingUndatedCount > 0) {
     response.warnings.push(
       "Some prose log entries had no recognizable shift date header; verify timing against original excerpts.",
     );
@@ -152,13 +198,15 @@ export async function generateHandover(
     reason: "ok",
     mode: "live",
     model,
+    dateResolverModel,
     inputTokens,
     outputTokens,
     inputEvents: request.events.length,
     includedEvents: events.length,
     excludedFutureEvents,
-    includedProseChunks: proseResult.included.length,
+    includedProseChunks: includedProseChunks.length,
     excludedFutureProseChunks,
+    resolvedUndatedProseChunks,
     itemCount: response.items.length,
     warningCount: response.warnings.length,
     droppedRefsCount: audit.droppedRefs.length,

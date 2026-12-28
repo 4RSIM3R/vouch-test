@@ -22,6 +22,7 @@ statement is worse than a visible failure.
 | `app/lib/handover/server/validation.ts` | Zod request schema and payload validation (`POST /handover`) |
 | `app/lib/handover/server/time-window.ts` | Shared calendar/timezone primitives, 07:00 cutoff, tonight/prior buckets |
 | `app/lib/handover/server/prose-chunker.ts` | Splits the log into verbatim excerpts, dated by section heading |
+| `app/lib/handover/server/prose-date-resolver.ts` | Dates prose the chunker could not, via a small model call made only when needed; the cutoff is then applied in code |
 | `app/lib/handover/server/synthesizer.ts` | Model prompt, call and output parsing |
 | `app/lib/handover/server/grounding-verifier.ts` | Deterministic gate between model output and response |
 | `app/lib/handover/server/service.ts` | Orchestrates the pipeline |
@@ -32,7 +33,7 @@ statement is worse than a visible failure.
 | `tests/*` | Vitest suites |
 | `data/*` | Sample input. Never hard-code its IDs, rooms or dates in app logic |
 
-Pipeline: validate → window events and chunk prose → synthesize → verify → respond.
+Pipeline: validate → window events and chunk prose → resolve undated prose (only if any) → synthesize → verify → respond.
 
 ## Invariants
 
@@ -42,10 +43,13 @@ Do not weaken these to make a test or a demo pass.
 
 - A shift ends at **07:00 on `morningDate` in the hotel's timezone**, inclusive. "Tonight" starts
   after 07:00 the previous morning.
-- `time-window.ts` and `prose-chunker.ts` apply it before the model is called. Never ask the model
-  to filter by date, and never put excluded events or excerpts in the prompt.
+- `time-window.ts`, `prose-chunker.ts` and `applyResolvedProseDates` apply it before synthesis.
+  Never ask a model to filter by date, and never put excluded events or excerpts in the synthesis
+  prompt.
 - Never use the server's local timezone.
-- Prose is dated by section heading. Undated prose is kept as `undated`, not dropped or guessed.
+- Prose is dated by section heading. Only excerpts left undated go to `prose-date-resolver.ts`, which
+  proposes a date for each; code validates it and applies the cutoff. Prose that still has no date is
+  kept as `undated`, not dropped or guessed.
 - Relative dates ("tomorrow") belong to the entry they came from. Flag ambiguous ones; do not
   re-anchor them to `morningDate`.
 
