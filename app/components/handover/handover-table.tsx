@@ -59,7 +59,7 @@ interface BadgeMeta {
 
 const PRIORITY_META: Record<HandoverPriority, BadgeMeta> = {
   act: {
-    label: "Act now",
+    label: "Act First",
     rank: 0,
     className: "bg-destructive text-destructive-foreground",
   },

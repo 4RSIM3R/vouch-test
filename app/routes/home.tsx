@@ -235,7 +235,7 @@ export default function Home() {
               >
                 <SelectTrigger
                   aria-label="Select handover morning date"
-                  className="w-[235px] bg-background font-mono text-xs"
+                  className="w-[268px] bg-background font-mono text-xs"
                 >
                   <SelectValue placeholder="Loading mornings..." />
                 </SelectTrigger>
