@@ -144,8 +144,14 @@ function parseEventTimestamp(event: FrontDeskEvent, offsetAt: OffsetLookup): num
   if (match) {
     const [, date, hour, minute, second = "0", fraction = "", offset] = match;
     if (Number(hour) < 24 && Number(minute) < 60 && Number(second) < 60) {
+      let dayStartMs: number;
+      try {
+        dayStartMs = parseCalendarDate(date);
+      } catch {
+        throw new RangeError(`Event "${event.id}" has an invalid timestamp "${event.timestamp}"`);
+      }
       const wallMs =
-        parseCalendarDate(date) +
+        dayStartMs +
         ((Number(hour) * 60 + Number(minute)) * 60 + Number(second)) * 1000 +
         Number(fraction.slice(0, 3).padEnd(3, "0"));
       const fixed = offset ? parseFixedOffset(offset) : null;

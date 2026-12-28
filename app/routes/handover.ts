@@ -1,6 +1,8 @@
 import { z } from "zod";
 
-import { buildPreviewHandover } from "~/lib/handover/preview-fixtures";
+import { HandoverServiceError, toErrorResponse } from "~/lib/handover/server/errors";
+import { createRequestLogger } from "~/lib/handover/server/logger";
+import { generateHandover } from "~/lib/handover/server/service";
 import type { HandoverErrorResponse, HandoverRequest } from "~/lib/handover/types";
 
 import type { Route } from "./+types/handover";
@@ -86,27 +88,27 @@ function formatIssues(issues: z.core.$ZodIssue[]): string[] {
 // Logging and responses
 // ---------------------------------------------------------------------------
 
-type LogLevel = "info" | "warn" | "error";
-
-function log(level: LogLevel, event: string, fields: Record<string, unknown>): void {
-  console[level](JSON.stringify({ level, event, ...fields }));
-}
-
 /** Unvalidated input: only short strings are worth logging. */
-function loggable(value: unknown): string | null {
-  return typeof value === "string" ? value.slice(0, 100) : null;
+function loggable(value: unknown): string | undefined {
+  return typeof value === "string" ? value.slice(0, 100) : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function errorResponse(status: number, body: HandoverErrorResponse, headers?: HeadersInit) {
-  return Response.json(body, { status, headers });
+function errorResponse(
+  requestId: string,
+  status: number,
+  body: HandoverErrorResponse,
+  headers?: Record<string, string>,
+) {
+  return Response.json(body, { status, headers: { ...headers, "X-Request-Id": requestId } });
 }
 
 function methodNotAllowed() {
   return errorResponse(
+    crypto.randomUUID(),
     405,
     {
       error: "Method not allowed. Use POST /handover with a JSON body.",
@@ -116,14 +118,15 @@ function methodNotAllowed() {
   );
 }
 
-function rejectBody(reason: string, detail: string) {
-  log("warn", "handover_validation_failed", {
-    hotelId: null,
-    morningDate: null,
+function rejectBody(requestId: string, reason: string, detail: string, durationMs: number) {
+  createRequestLogger({ requestId }).warn("handover_validation_failed", {
     reason,
+    status: 400,
+    code: "INVALID_JSON",
     issueCount: 1,
+    durationMs,
   });
-  return errorResponse(400, {
+  return errorResponse(requestId, 400, {
     error: "Invalid handover request",
     code: "INVALID_JSON",
     details: [detail],
@@ -142,64 +145,85 @@ export async function action({ request }: Route.ActionArgs) {
   // React Router sends PUT, PATCH and DELETE here too.
   if (request.method !== "POST") return methodNotAllowed();
 
-  const startedAt = performance.now();
+  const requestId = crypto.randomUUID();
+  const startedAt = Date.now();
+  const elapsed = () => Date.now() - startedAt;
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return rejectBody("malformed_json", "body: Must be valid JSON");
+    return rejectBody(requestId, "malformed_json", "body: Must be valid JSON", elapsed());
   }
   if (!isRecord(body)) {
-    return rejectBody("body_not_object", "body: Must be a JSON object");
+    return rejectBody(requestId, "body_not_object", "body: Must be a JSON object", elapsed());
   }
 
   const parsed = handoverRequestSchema.safeParse(body);
   if (!parsed.success) {
     const details = formatIssues(parsed.error.issues);
-    log("warn", "handover_validation_failed", {
-      hotelId: isRecord(body.hotel) ? loggable(body.hotel.id) : null,
+    const hotel = isRecord(body.hotel) ? body.hotel : {};
+    createRequestLogger({
+      requestId,
+      hotelId: loggable(hotel.id),
+      hotelName: loggable(hotel.name),
       morningDate: loggable(body.morningDate),
+      timezone: loggable(hotel.timezone),
+    }).warn("handover_validation_failed", {
       reason: details[0],
+      status: 400,
+      code: "VALIDATION_ERROR",
       issueCount: parsed.error.issues.length,
+      durationMs: elapsed(),
     });
-    return errorResponse(400, {
+    return errorResponse(requestId, 400, {
       error: "Invalid handover request",
       code: "VALIDATION_ERROR",
       details,
     });
   }
 
-  const input = parsed.data;
-  const context = { hotelId: input.hotel.id, morningDate: input.morningDate };
-
   try {
-    // TEMPORARY: UI-first preview engine, to be replaced by the reconciliation/LLM service.
-    const handover = buildPreviewHandover(input);
-    const isEmptyInput = input.events.length === 0 && input.proseText.trim() === "";
-    log("info", "handover_generated", {
-      ...context,
-      mode: handover.meta?.mode ?? "preview",
-      eventCount: handover.meta?.eventCount ?? 0,
-      excludedFutureEvents: handover.meta?.excludedFutureEvents ?? 0,
-      itemCount: handover.items.length,
-      warningCount: handover.warnings.length,
-      durationMs: Math.round(performance.now() - startedAt),
-      reason: isEmptyInput ? "empty_input" : "preview_engine",
-    });
-    return Response.json(handover);
+    // The service logs successful runs itself.
+    const handover = await generateHandover(parsed.data, { requestId });
+    return Response.json(handover, { headers: { "X-Request-Id": requestId } });
   } catch (error) {
+    const { hotel, morningDate } = parsed.data;
+    const logger = createRequestLogger({
+      requestId,
+      hotelId: hotel.id,
+      hotelName: hotel.name,
+      morningDate,
+      timezone: hotel.timezone,
+    });
     const reason = error instanceof Error ? error.message : String(error);
-    const durationMs = Math.round(performance.now() - startedAt);
+
+    // Thrown by the time-window code for dates and offsets that the schema let through.
     if (error instanceof RangeError) {
-      log("warn", "handover_validation_failed", { ...context, reason, issueCount: 1, durationMs });
-      return errorResponse(400, {
+      logger.warn("handover_validation_failed", {
+        reason,
+        status: 400,
+        code: "VALIDATION_ERROR",
+        issueCount: 1,
+        durationMs: elapsed(),
+      });
+      return errorResponse(requestId, 400, {
         error: "Invalid handover request",
         code: "VALIDATION_ERROR",
         details: [reason],
       });
     }
-    log("error", "handover_failed", { ...context, reason, durationMs });
-    return errorResponse(500, { error: "Handover generation failed", code: "GENERATION_FAILED" });
+
+    const failure = toErrorResponse(error);
+    logger.error("handover_failed", {
+      reason,
+      status: failure.status,
+      code: failure.body.code,
+      details: failure.body.details,
+      retryable: error instanceof HandoverServiceError ? error.retryable : false,
+      durationMs: elapsed(),
+      error,
+    });
+    return errorResponse(requestId, failure.status, failure.body);
   }
 }
