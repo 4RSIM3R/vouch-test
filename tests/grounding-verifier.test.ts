@@ -172,6 +172,25 @@ describe("reference checking", () => {
       },
     );
     expect(validResolved.response.items[0].state).toBe("newly_resolved");
+
+    // Prior resolved baseline (e.g. normal check-in evt_0024) + tonight discrepancy DOES allow new_tonight
+    const validNewWithBaseline = verify(
+      [
+        eventSource("evt_checkin", "resolved", "Checked in for 4 nights", "prior"),
+        { id: "prose_tonight", bucket: "tonight", source: { kind: "prose", text: "Door ajar, room empty" } },
+      ],
+      {
+        items: [
+          rawItem({
+            text: "Room empty despite in-house check-in record",
+            state: "new_tonight",
+            refs: ["evt_checkin", "prose_tonight"],
+          }),
+        ],
+      },
+    );
+    expect(validNewWithBaseline.response.items[0].state).toBe("new_tonight");
+    expect(validNewWithBaseline.response.items[0].refs).toEqual(["evt_checkin", "prose_tonight"]);
   });
 
   it("sorts items by priority and numbers them in that order", () => {

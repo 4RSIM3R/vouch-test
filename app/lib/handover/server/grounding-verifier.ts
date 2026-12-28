@@ -260,10 +260,17 @@ export function findStateTransitionViolation(
   const hasTonight = entries.some((entry) => entry.bucket === "tonight");
   const hasPrior = entries.some((entry) => entry.bucket === "prior");
   const hasUndated = entries.some((entry) => entry.bucket === "undated");
+  // A resolved prior structured event (e.g. a normal check-in) can be cited as baseline context
+  // for a discrepancy first discovered tonight without turning a `new_tonight` issue into carry-over.
+  const hasPriorIssue = entries.some(
+    (entry) =>
+      entry.bucket === "prior" &&
+      !(entry.source.kind === "event" && normalizedStatus(entry) === "resolved")
+  );
 
   if (!hasUndated) {
-    if (state === "new_tonight" && (!hasTonight || hasPrior)) {
-      return `state "new_tonight" requires only tonight sources, but refs [${refs.join(", ")}] span prior history or lack tonight records`;
+    if (state === "new_tonight" && (!hasTonight || hasPriorIssue)) {
+      return `state "new_tonight" requires tonight evidence and cannot carry over a prior issue, but refs [${refs.join(", ")}] violate this`;
     }
     if (state === "still_open" && !hasPrior) {
       return `state "still_open" requires prior-shift evidence, but refs [${refs.join(", ")}] contain only tonight records`;
