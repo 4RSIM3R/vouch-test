@@ -16,10 +16,11 @@ statement is worse than a visible failure.
 
 | Path | Role |
 | --- | --- |
-| `app/routes/handover.ts` | Validates the request, maps errors to HTTP statuses |
+| `app/routes/handover.ts` | Thin HTTP adapter for `POST /handover`, maps errors to HTTP statuses |
 | `app/routes/api.sample.ts` | Serves `data/*`, resolved from the working directory |
 | `app/lib/handover/types.ts` | Request/response contract shared by server and browser; keep it import-free |
-| `app/lib/handover/server/time-window.ts` | 07:00 cutoff; tonight/prior buckets for events |
+| `app/lib/handover/server/validation.ts` | Zod request schema and payload validation (`POST /handover`) |
+| `app/lib/handover/server/time-window.ts` | Shared calendar/timezone primitives, 07:00 cutoff, tonight/prior buckets |
 | `app/lib/handover/server/prose-chunker.ts` | Splits the log into verbatim excerpts, dated by section heading |
 | `app/lib/handover/server/synthesizer.ts` | Model prompt, call and output parsing |
 | `app/lib/handover/server/grounding-verifier.ts` | Deterministic gate between model output and response |

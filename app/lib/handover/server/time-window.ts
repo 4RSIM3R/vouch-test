@@ -31,7 +31,7 @@ export interface PreparedEventWindow {
 }
 
 /** Epoch ms of a calendar date's midnight as if it were UTC. */
-function parseCalendarDate(isoDate: string): number {
+export function parseCalendarDate(isoDate: string): number {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (match) {
     const ms = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
@@ -39,6 +39,35 @@ function parseCalendarDate(isoDate: string): number {
     if (new Date(ms).toISOString().slice(0, 10) === isoDate) return ms;
   }
   throw new RangeError(`Invalid calendar date "${isoDate}": expected YYYY-MM-DD`);
+}
+
+export function isValidCalendarDate(isoDate: string): boolean {
+  try {
+    parseCalendarDate(isoDate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True for "Z", a strict "±HH:MM" UTC offset (up to ±14:59), or an IANA timezone name. */
+export function isValidTimezone(timezone: string): boolean {
+  if (timezone === "Z") return true;
+  if (/^[+-]\d{2}:\d{2}$/.test(timezone)) {
+    try {
+      return parseFixedOffset(timezone) !== null;
+    } catch {
+      return false;
+    }
+  }
+  // Some runtimes let Intl accept loose offsets such as "+08"; only names may reach it.
+  if (!/^[A-Za-z]/.test(timezone)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Minutes east of UTC, or null if `value` is not a fixed offset. */
