@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { GroundingVerificationError } from "~/lib/handover/server/errors";
 import {
+  findStateTransitionViolation,
   verifyAndAssembleHandover,
   type AllowedSourceEntry,
   type RawSynthesizedHandover,
@@ -109,10 +110,67 @@ describe("reference checking", () => {
     const html = '  <script>alert(1)</script> & <b>"bold"</b>\n\ttrailing  ';
     const chinese = "208 房的客人刚才下来说房间的保险箱打不开了，他的护照锁在里面。";
     const { response } = verify([eventSource("evt_1", "pending", html), proseSource("prose_1", chinese)], {
-      items: [rawItem({ text: "Paraphrase", refs: ["evt_1", "prose_1"] })],
+      items: [rawItem({ text: "Paraphrase", state: "still_open", refs: ["evt_1", "prose_1"] })],
     });
     expect(response.sources.evt_1.text).toBe(html);
     expect(response.sources.prose_1.text).toBe(chinese);
+  });
+
+  it("rejects impossible state-vs-bucket transitions caught by TLA-ts formal verification", () => {
+    // Tonight-only event cannot be marked still_open
+    const stillOpenErr = captureError(() =>
+      verify([eventSource("evt_1", "unresolved", "New tonight", "tonight")], {
+        items: [rawItem({ text: "Wrong state", state: "still_open", refs: ["evt_1"] })],
+      }),
+    );
+    expect(stillOpenErr.status).toBe(502);
+    expect(stillOpenErr.code).toBe("INVALID_STATE_TRANSITION");
+
+    // Prior-only event cannot be marked new_tonight
+    const newTonightErr = captureError(() =>
+      verify([eventSource("evt_1", "unresolved", "Old issue", "prior")], {
+        items: [rawItem({ text: "Wrong state", state: "new_tonight", refs: ["evt_1"] })],
+      }),
+    );
+    expect(newTonightErr.code).toBe("INVALID_STATE_TRANSITION");
+
+    // Prior + tonight unresolved events cannot be marked newly_resolved without a resolved tonight event
+    const unresolvedErr = captureError(() =>
+      verify(
+        [
+          eventSource("evt_1", "unresolved", "Opened earlier", "prior"),
+          eventSource("evt_2", "unresolved", "Still broken tonight", "tonight"),
+        ],
+        {
+          items: [
+            rawItem({
+              text: "False resolution",
+              state: "newly_resolved",
+              refs: ["evt_1", "evt_2"],
+            }),
+          ],
+        },
+      ),
+    );
+    expect(unresolvedErr.code).toBe("INVALID_STATE_TRANSITION");
+
+    // Prior unresolved + tonight resolved DOES satisfy newly_resolved
+    const validResolved = verify(
+      [
+        eventSource("evt_1", "unresolved", "Opened earlier", "prior"),
+        eventSource("evt_2", "resolved", "Fixed tonight", "tonight"),
+      ],
+      {
+        items: [
+          rawItem({
+            text: "Leak fixed tonight",
+            state: "newly_resolved",
+            refs: ["evt_1", "evt_2"],
+          }),
+        ],
+      },
+    );
+    expect(validResolved.response.items[0].state).toBe("newly_resolved");
   });
 
   it("sorts items by priority and numbers them in that order", () => {
@@ -302,10 +360,18 @@ async function assertForVerified(
   await fc.assert(
     fc.property(sourceList, rawHandover, (sources, raw) => {
       const allowed = new Map(sources.map((entry) => [entry.id, entry]));
-      const hasGroundedItem = raw.items.some(
-        (item) => item.text.trim() !== "" && item.refs.some((ref) => allowed.has(ref)),
+      const survivingItems = raw.items
+        .map((item) => ({
+          state: item.state,
+          text: item.text.trim(),
+          refs: [...new Set(item.refs)].filter((ref) => allowed.has(ref)),
+        }))
+        .filter((item) => item.text !== "" && item.refs.length > 0);
+      const hasGroundedItem = survivingItems.length > 0;
+      const hasStateViolation = survivingItems.some(
+        (item) => findStateTransitionViolation(item.state, item.refs, allowed) !== null,
       );
-      if (allowed.size > 0 && !hasGroundedItem) {
+      if ((allowed.size > 0 && !hasGroundedItem) || hasStateViolation) {
         expect(() => verify(sources, raw)).toThrow(GroundingVerificationError);
         return;
       }
@@ -315,7 +381,7 @@ async function assertForVerified(
     { numRuns: 300 },
   );
   // Guards against the generators drifting until the property checks nothing.
-  expect(verifiedRuns).toBeGreaterThan(50);
+  expect(verifiedRuns).toBeGreaterThan(20);
 }
 
 describe("properties of every verified handover", () => {

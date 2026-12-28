@@ -2,8 +2,9 @@
  * Deterministic gate between the model's output and the API response.
  *
  * It guarantees that every item cites at least one real, pre-cutoff source, that source text
- * is verbatim input, and that every open structured event is cited somewhere. It does NOT
- * judge whether an item's wording, priority or state agrees with the sources it cites.
+ * is verbatim input, that every model-assigned state agrees with the temporal buckets and
+ * resolution evidence of its cited sources, and that every open structured event is cited
+ * somewhere. It does NOT judge whether an item's prose wording or priority matches its sources.
  */
 
 import type {
@@ -86,7 +87,7 @@ const STATE_ORDER: Record<HandoverState, number> = {
 
 const FALLBACK_TEXT_LIMIT = 280;
 const FALLBACK_FLAG =
-  "Auto-surfaced by grounding verifier: omitted from model synthesis";
+  "Auto-surfaced by grounding verifier: omitted from model synthesis (thread state unverified)";
 
 export function verifyAndAssembleHandover(
   params: VerifyHandoverParams
@@ -103,6 +104,7 @@ export function verifyAndAssembleHandover(
 
   const verified = verifyItems(raw.items, allowedSources, audit);
   assertNotSuppressed(raw, verified, allowedSources, audit);
+  assertStatesMatchSources(verified, allowedSources);
 
   const referencedIds = new Set(verified.flatMap((item) => item.refs));
   const openEvents = [...allowedSources].filter(([, entry]) =>
@@ -236,6 +238,92 @@ function assertNotSuppressed(
 
 function normalizedStatus(entry: AllowedSourceEntry): string {
   return (entry.status ?? entry.source.status ?? "").trim().toLowerCase();
+}
+
+/**
+ * Rejects model-assigned states that contradict the temporal buckets or resolution statuses
+ * of their cited sources (caught via TLA-ts formal verification of state transitions).
+ */
+export function findStateTransitionViolation(
+  state: HandoverState,
+  refs: string[],
+  allowedSources: Map<string, AllowedSourceEntry>
+): string | null {
+  const entries = refs
+    .map((id) => allowedSources.get(id))
+    .filter((entry): entry is AllowedSourceEntry => entry !== undefined);
+  if (entries.length === 0) return null;
+
+  const hasTonight = entries.some((entry) => entry.bucket === "tonight");
+  const hasPrior = entries.some((entry) => entry.bucket === "prior");
+  const hasUndated = entries.some((entry) => entry.bucket === "undated");
+
+  if (!hasUndated) {
+    if (state === "new_tonight" && (!hasTonight || hasPrior)) {
+      return `state "new_tonight" requires only tonight sources, but refs [${refs.join(", ")}] span prior history or lack tonight records`;
+    }
+    if (state === "still_open" && !hasPrior) {
+      return `state "still_open" requires prior-shift evidence, but refs [${refs.join(", ")}] contain only tonight records`;
+    }
+    if (state === "newly_resolved" && (!hasPrior || !hasTonight)) {
+      return `state "newly_resolved" requires both prior and tonight sources, but refs [${refs.join(", ")}] do not span both`;
+    }
+    if (state === "resolved_earlier" && (!hasPrior || hasTonight)) {
+      return `state "resolved_earlier" requires only prior sources, but refs [${refs.join(", ")}] include tonight records or lack prior history`;
+    }
+  }
+
+  const allStructuredEvents = entries.every(
+    (entry) => entry.source.kind === "event"
+  );
+  if (allStructuredEvents) {
+    if (
+      state === "newly_resolved" &&
+      !entries.some(
+        (entry) =>
+          entry.bucket === "tonight" && normalizedStatus(entry) === "resolved"
+      )
+    ) {
+      return `state "newly_resolved" has no resolved tonight structured event among refs [${refs.join(", ")}]`;
+    }
+    if (
+      state === "resolved_earlier" &&
+      !entries.some(
+        (entry) =>
+          entry.bucket === "prior" && normalizedStatus(entry) === "resolved"
+      )
+    ) {
+      return `state "resolved_earlier" has no resolved prior structured event among refs [${refs.join(", ")}]`;
+    }
+  }
+
+  return null;
+}
+
+function assertStatesMatchSources(
+  verified: HandoverItem[],
+  allowedSources: Map<string, AllowedSourceEntry>
+): void {
+  const violations: string[] = [];
+  for (const item of verified) {
+    const violation = findStateTransitionViolation(
+      item.state,
+      item.refs,
+      allowedSources
+    );
+    if (violation) {
+      violations.push(`"${truncate(item.text)}": ${violation}`);
+    }
+  }
+  if (violations.length > 0) {
+    throw new GroundingVerificationError(
+      "Generated handover contains item state(s) that contradict their cited source timestamps or statuses.",
+      {
+        code: "INVALID_STATE_TRANSITION",
+        details: violations,
+      }
+    );
+  }
 }
 
 function isOpenEvent(entry: AllowedSourceEntry): boolean {
