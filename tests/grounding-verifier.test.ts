@@ -1,0 +1,364 @@
+import * as fc from "fast-check";
+import { describe, expect, it } from "vitest";
+
+import { GroundingVerificationError } from "~/lib/handover/server/errors";
+import {
+  verifyAndAssembleHandover,
+  type AllowedSourceEntry,
+  type RawSynthesizedHandover,
+  type RawSynthesizedItem,
+  type VerifiedHandoverResult,
+} from "~/lib/handover/server/grounding-verifier";
+import type { HandoverPriority, HandoverState } from "~/lib/handover/types";
+
+const hotel = { id: "lumen-sg", name: "Lumen Boutique Hotel", timezone: "+08:00" };
+
+function eventSource(
+  id: string,
+  status: string,
+  text = `Description of ${id}`,
+  bucket: AllowedSourceEntry["bucket"] = "tonight",
+): AllowedSourceEntry {
+  return {
+    id,
+    status,
+    bucket,
+    source: { kind: "event", text, status, type: "maintenance", room: "112" },
+  };
+}
+
+function proseSource(id: string, text: string): AllowedSourceEntry {
+  return { id, bucket: "prior", source: { kind: "prose", text } };
+}
+
+function rawItem(overrides: Partial<RawSynthesizedItem> = {}): RawSynthesizedItem {
+  return { text: "Item", priority: "fyi", state: "new_tonight", refs: [], ...overrides };
+}
+
+function verify(
+  sources: AllowedSourceEntry[],
+  raw: Partial<RawSynthesizedHandover>,
+  excludedFutureEvents = 0,
+): VerifiedHandoverResult {
+  return verifyAndAssembleHandover({
+    hotel,
+    morningDate: "2026-05-30",
+    raw: { items: [], warnings: [], ...raw },
+    allowedSources: new Map(sources.map((entry) => [entry.id, entry])),
+    meta: {
+      eventCount: sources.filter((entry) => entry.source.kind === "event").length,
+      excludedFutureEvents,
+      proseChunks: sources.filter((entry) => entry.source.kind === "prose").length,
+      generatedAt: "2026-05-30T00:00:00.000Z",
+    },
+  });
+}
+
+function captureError(run: () => unknown): GroundingVerificationError {
+  try {
+    run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(GroundingVerificationError);
+    return error as GroundingVerificationError;
+  }
+  throw new Error("Expected a GroundingVerificationError, but nothing was thrown");
+}
+
+describe("reference checking", () => {
+  it("strips unknown or future refs, records them and warns", () => {
+    const { response, audit } = verify([eventSource("evt_1", "resolved")], {
+      items: [rawItem({ text: "Mixed", refs: ["evt_1", "evt_future"] })],
+    });
+
+    expect(response.items).toHaveLength(1);
+    expect(response.items[0].refs).toEqual(["evt_1"]);
+    expect(Object.keys(response.sources)).toEqual(["evt_1"]);
+    expect(audit.droppedRefs).toEqual([
+      { itemText: "Mixed", refId: "evt_future", reason: "unknown_or_future_ref" },
+    ]);
+    expect(response.warnings).toEqual([
+      expect.stringContaining("removed 1 unverified reference(s) and 0 unsupported statement(s)"),
+    ]);
+  });
+
+  it("drops items left without a valid ref", () => {
+    const { response, audit } = verify([eventSource("evt_1", "resolved")], {
+      items: [
+        rawItem({ text: "Real", refs: ["evt_1"] }),
+        rawItem({ text: "Invented", refs: ["evt_999"] }),
+        rawItem({ text: "Uncited", refs: [] }),
+      ],
+    });
+
+    expect(response.items.map((item) => item.text)).toEqual(["Real"]);
+    expect(audit.droppedUngroundedItems).toEqual([
+      { text: "Invented", originalRefs: ["evt_999"] },
+      { text: "Uncited", originalRefs: [] },
+    ]);
+  });
+
+  it("removes duplicate refs", () => {
+    const { response, audit } = verify([eventSource("evt_1", "resolved")], {
+      items: [rawItem({ refs: ["evt_1", "evt_1", "evt_1"] })],
+    });
+    expect(response.items[0].refs).toEqual(["evt_1"]);
+    expect(audit.duplicateRefsRemoved).toBe(2);
+  });
+
+  it("copies source text verbatim, including HTML, Chinese and whitespace", () => {
+    const html = '  <script>alert(1)</script> & <b>"bold"</b>\n\ttrailing  ';
+    const chinese = "208 房的客人刚才下来说房间的保险箱打不开了，他的护照锁在里面。";
+    const { response } = verify([eventSource("evt_1", "pending", html), proseSource("prose_1", chinese)], {
+      items: [rawItem({ text: "Paraphrase", refs: ["evt_1", "prose_1"] })],
+    });
+    expect(response.sources.evt_1.text).toBe(html);
+    expect(response.sources.prose_1.text).toBe(chinese);
+  });
+
+  it("sorts items by priority and numbers them in that order", () => {
+    const { response } = verify([eventSource("evt_1", "resolved")], {
+      items: (["fyi", "pending", "act"] as const).map((priority) =>
+        rawItem({ text: priority, priority, refs: ["evt_1"] }),
+      ),
+    });
+    expect(response.items.map((item) => [item.id, item.text])).toEqual([
+      ["item_1", "act"],
+      ["item_2", "pending"],
+      ["item_3", "fyi"],
+    ]);
+  });
+});
+
+describe("suppressed or fabricated output", () => {
+  it.each(["unresolved", "pending"])(
+    "rejects an empty handover while an event is %s",
+    (status) => {
+      const error = captureError(() =>
+        verify([eventSource("evt_1", status)], { items: [], warnings: ["All clear"] }),
+      );
+      expect(error.status).toBe(502);
+      expect(error.code).toBe("SUSPECTED_PROMPT_INJECTION_SUPPRESSION");
+    },
+  );
+
+  it("rejects an empty handover when only prose was supplied", () => {
+    const error = captureError(() => verify([proseSource("prose_1", "Leak near 215")], {}));
+    expect(error.code).toBe("SUSPECTED_PROMPT_INJECTION_SUPPRESSION");
+  });
+
+  it("rejects a handover whose items cite only invented refs", () => {
+    const error = captureError(() =>
+      verify([eventSource("evt_1", "unresolved")], {
+        items: [rawItem({ refs: ["fake_1"] }), rawItem({ refs: ["fake_2"] })],
+      }),
+    );
+    expect(error.status).toBe(502);
+    expect(error.code).toBe("GROUNDING_VERIFICATION_FAILED");
+    expect(error.details?.join("\n")).toContain("fake_1, fake_2");
+  });
+});
+
+describe("open events the model omitted", () => {
+  it.each([
+    ["unresolved", "act"],
+    ["pending", "pending"],
+  ])("surfaces an omitted %s event as %s", (status, priority) => {
+    const text = "Leak near 215 <b>still</b> dripping";
+    const { response, audit } = verify(
+      [eventSource("evt_done", "resolved"), eventSource("evt_open", status, text)],
+      { items: [rawItem({ refs: ["evt_done"] })] },
+    );
+
+    expect(audit.autoSurfacedOpenEventIds).toEqual(["evt_open"]);
+    expect(response.items.find((item) => item.refs.includes("evt_open"))).toMatchObject({
+      text: `Room 112: ${text}`,
+      priority,
+      refs: ["evt_open"],
+      flags: [expect.stringContaining("Auto-surfaced")],
+    });
+    expect(response.sources.evt_open.text).toBe(text);
+    expect(response.warnings).toEqual([expect.stringContaining("evt_open")]);
+  });
+
+  it("flags suspected suppression only when no open event was cited", () => {
+    const sources = [
+      eventSource("evt_done", "resolved"),
+      eventSource("evt_a", "unresolved"),
+      eventSource("evt_b", "pending"),
+    ];
+    const none = verify(sources, { items: [rawItem({ refs: ["evt_done"] })] });
+    expect(none.audit.suspectedSuppression).toBe(true);
+
+    const some = verify(sources, { items: [rawItem({ refs: ["evt_a"] })] });
+    expect(some.audit.suspectedSuppression).toBe(false);
+    expect(some.audit.autoSurfacedOpenEventIds).toEqual(["evt_b"]);
+  });
+
+  it("adds nothing when every open event is cited", () => {
+    const { response, audit } = verify([eventSource("evt_1", "unresolved")], {
+      items: [rawItem({ refs: ["evt_1"] })],
+    });
+    expect(response.items).toHaveLength(1);
+    expect(audit.autoSurfacedOpenEventIds).toEqual([]);
+    expect(response.warnings).toEqual([]);
+  });
+});
+
+describe("empty feed", () => {
+  it("warns that no input was received", () => {
+    const { response } = verify([], {});
+    expect(response.items).toEqual([]);
+    expect(response.sources).toEqual({});
+    expect(response.warnings).toEqual(["No input received; verify the feed."]);
+  });
+
+  it("says so when all input was after the cutoff", () => {
+    const { response } = verify([], {}, 3);
+    expect(response.warnings).toEqual([
+      expect.stringContaining("No input at or before the shift cutoff"),
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Properties
+// ---------------------------------------------------------------------------
+
+const PRIORITY_RANK: Record<HandoverPriority, number> = { act: 0, pending: 1, fyi: 2 };
+
+// Includes names that would misbehave as keys of a plain object.
+const KNOWN_IDS = [
+  ...Array.from({ length: 8 }, (_, i) => `evt_${i}`),
+  "prose_1",
+  "prose_2",
+  "__proto__",
+  "constructor",
+];
+const INVENTED_IDS = ["evt_999", "fake", "", "EVT_1", "toString"];
+
+const anyText = fc.oneof(
+  fc.string({ unit: "grapheme", maxLength: 60 }),
+  fc.string({ maxLength: 400 }),
+  fc.constantFrom("", "   ", "<script>alert(1)</script>", "保险箱打不开了", " padded\n text "),
+);
+
+const sourceEntry: fc.Arbitrary<AllowedSourceEntry> = fc
+  .record({
+    id: fc.constantFrom(...KNOWN_IDS),
+    kind: fc.constantFrom("event" as const, "event" as const, "prose" as const),
+    status: fc.constantFrom("unresolved", "pending", "resolved", "PENDING", " Unresolved ", null),
+    bucket: fc.constantFrom("tonight" as const, "prior" as const, "undated" as const),
+    text: anyText,
+    room: fc.constantFrom("112", null),
+    type: fc.constantFrom("maintenance", null),
+  })
+  .map(({ id, kind, status, bucket, text, room, type }) => ({
+    id,
+    status,
+    bucket,
+    source: { kind, text, status, room, type },
+  }));
+
+const rawHandover: fc.Arbitrary<RawSynthesizedHandover> = fc.record({
+  items: fc.array(
+    fc.record({
+      text: anyText,
+      priority: fc.constantFrom<HandoverPriority>("act", "pending", "fyi"),
+      state: fc.constantFrom<HandoverState>(
+        "still_open",
+        "newly_resolved",
+        "new_tonight",
+        "resolved_earlier",
+      ),
+      refs: fc.array(
+        fc.oneof(
+          { weight: 3, arbitrary: fc.constantFrom(...KNOWN_IDS) },
+          { weight: 1, arbitrary: fc.constantFrom(...INVENTED_IDS) },
+        ),
+        { maxLength: 6 },
+      ),
+      room: fc.constantFrom("112", " ", null, undefined),
+      category: fc.constantFrom("maintenance", "", null, undefined),
+      flags: fc.option(fc.array(anyText, { maxLength: 3 }), { nil: undefined }),
+    }),
+    { maxLength: 8 },
+  ),
+  warnings: fc.array(anyText, { maxLength: 3 }),
+});
+
+const sourceList = fc.uniqueArray(sourceEntry, { selector: (entry) => entry.id, maxLength: 12 });
+
+/**
+ * Runs `check` on every generated case that should verify. Cases that should be rejected must
+ * throw, so an unexpected failure can never pass as "not applicable".
+ */
+async function assertForVerified(
+  check: (
+    result: VerifiedHandoverResult,
+    allowed: Map<string, AllowedSourceEntry>,
+  ) => void,
+): Promise<void> {
+  let verifiedRuns = 0;
+  await fc.assert(
+    fc.property(sourceList, rawHandover, (sources, raw) => {
+      const allowed = new Map(sources.map((entry) => [entry.id, entry]));
+      const hasGroundedItem = raw.items.some(
+        (item) => item.text.trim() !== "" && item.refs.some((ref) => allowed.has(ref)),
+      );
+      if (allowed.size > 0 && !hasGroundedItem) {
+        expect(() => verify(sources, raw)).toThrow(GroundingVerificationError);
+        return;
+      }
+      if (allowed.size > 0) verifiedRuns += 1;
+      check(verify(sources, raw), allowed);
+    }),
+    { numRuns: 300 },
+  );
+  // Guards against the generators drifting until the property checks nothing.
+  expect(verifiedRuns).toBeGreaterThan(50);
+}
+
+describe("properties of every verified handover", () => {
+  it("cites only refs that exist in the input and in the response", async () => {
+    await assertForVerified(({ response }, allowed) => {
+      for (const item of response.items) {
+        expect(item.refs.length).toBeGreaterThan(0);
+        for (const ref of item.refs) {
+          expect(allowed.has(ref)).toBe(true);
+          expect(Object.hasOwn(response.sources, ref)).toBe(true);
+        }
+      }
+    });
+  });
+
+  it("returns source text verbatim", async () => {
+    await assertForVerified(({ response }, allowed) => {
+      for (const [ref, source] of Object.entries(response.sources)) {
+        expect(source.text).toBe(allowed.get(ref)!.source.text);
+      }
+    });
+  });
+
+  it("cites every unresolved or pending event", async () => {
+    await assertForVerified(({ response }, allowed) => {
+      const cited = new Set(response.items.flatMap((item) => item.refs));
+      for (const [id, { source, status }] of allowed) {
+        const isOpen = /^\s*(unresolved|pending)\s*$/i.test(status ?? "");
+        if (source.kind === "event" && isOpen) expect(cited.has(id)).toBe(true);
+      }
+    });
+  });
+
+  it("sorts items act, then pending, then fyi", async () => {
+    await assertForVerified(({ response }) => {
+      const ranks = response.items.map((item) => PRIORITY_RANK[item.priority]);
+      expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    });
+  });
+
+  it("never repeats a ref within an item", async () => {
+    await assertForVerified(({ response }) => {
+      for (const { refs } of response.items) expect(new Set(refs).size).toBe(refs.length);
+    });
+  });
+});
